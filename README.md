@@ -1,5 +1,7 @@
 # J.A.R.V.I.S. — Local-First Personal AI Desktop Workstation
 
+**WORK IN PROGRESS!!**
+
 > **Just A Rather Very Intelligent System** — A private, local-first AI desktop workstation powered by **[Ollama](https://ollama.com)**, featuring an engine-reactive animated HUD, smart model routing, hardware-aware VRAM tiering, **Xfill** document automation, **Xslide** PowerPoint generation, and **Xconvert** universal local file conversion.
 
 <!-- Tip: Replace this with your actual screenshot or demo GIF once uploaded to GitHub -->
