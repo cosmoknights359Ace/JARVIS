@@ -5,13 +5,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, GenerateContentResponse } from '@google/genai';
 import {
-  inspectAndCacheDocument,
-  generateSampleDocument,
-  solveDocumentSlots,
-  exportFilledDocument,
-  XfillFileType
-} from './server/xfillEngine.ts';
-import {
   generateSlideDeck,
   regenerateSingleSlide,
   searchWebImages,
@@ -971,109 +964,6 @@ async function startServer() {
     } catch (error: any) {
       console.error('Vision analysis error:', error);
       res.status(200).json({ summary: null, fallback: true, error: error?.message });
-    }
-  });
-
-  // ============================================================================
-  // Xfill Document Auto-Fill Endpoints (DOCX / XLSX / PPTX)
-  // ============================================================================
-
-  app.post('/api/jarvis/xfill/inspect', async (req, res) => {
-    try {
-      const { fileName, fileBase64 } = req.body || {};
-      if (!fileName || typeof fileName !== 'string' || !fileBase64 || typeof fileBase64 !== 'string') {
-        res.status(400).json({ error: 'fileName and fileBase64 are required.' });
-        return;
-      }
-      const buffer = Buffer.from(fileBase64, 'base64');
-      if (buffer.length > 12 * 1024 * 1024) {
-        res.status(413).json({ error: 'File exceeds the 12 MB limit.' });
-        return;
-      }
-      const inspected = await inspectAndCacheDocument(fileName, buffer);
-      res.json(inspected);
-    } catch (error: any) {
-      console.error('Xfill inspect error:', error);
-      res.status(400).json({ error: error?.message || 'Could not parse the uploaded document.' });
-    }
-  });
-
-  app.get('/api/jarvis/xfill/sample', async (req, res) => {
-    try {
-      const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'docx';
-      const type: XfillFileType =
-        rawType === 'xlsx' || rawType === 'pptx' ? rawType : 'docx';
-      const sample = await generateSampleDocument(type);
-      const inspected = await inspectAndCacheDocument(sample.fileName, sample.buffer);
-      res.json(inspected);
-    } catch (error: any) {
-      console.error('Xfill sample error:', error);
-      res.status(500).json({ error: error?.message || 'Failed to generate sample document.' });
-    }
-  });
-
-  app.post('/api/jarvis/xfill/solve', async (req, res) => {
-    try {
-      const {
-        docId,
-        slotIds,
-        memory = {},
-        contextNotes = '',
-        strictGrounding = false,
-        answerStyle = 'concise',
-        customInstructions = '',
-        modelName = 'vai-doc:latest',
-        ollamaHost = 'http://127.0.0.1:11434',
-        keepAliveMinutes = 30
-      } = req.body || {};
-
-      if (!docId || typeof docId !== 'string') {
-        res.status(400).json({ error: 'docId is required.' });
-        return;
-      }
-
-      const solved = await solveDocumentSlots(
-        docId,
-        {
-          memory,
-          contextNotes,
-          strictGrounding: Boolean(strictGrounding),
-          answerStyle:
-            answerStyle === 'detailed' || answerStyle === 'bullets' ? answerStyle : 'concise',
-          customInstructions,
-          modelName,
-          ollamaHost,
-          keepAliveMinutes: Number(keepAliveMinutes) || 30,
-          slotIds: Array.isArray(slotIds) ? slotIds : undefined
-        },
-        getAiClient()
-      );
-
-      res.json(solved);
-    } catch (error: any) {
-      console.error('Xfill solve error:', error);
-      res.status(500).json({ error: error?.message || 'Failed to solve document fields.' });
-    }
-  });
-
-  app.post('/api/jarvis/xfill/export', async (req, res) => {
-    try {
-      const { docId, answers = {} } = req.body || {};
-      if (!docId || typeof docId !== 'string') {
-        res.status(400).json({ error: 'docId is required.' });
-        return;
-      }
-
-      const exported = await exportFilledDocument(docId, answers);
-      res.setHeader('Content-Type', exported.mimeType);
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${exported.fileName.replace(/"/g, '')}"`
-      );
-      res.send(exported.buffer);
-    } catch (error: any) {
-      console.error('Xfill export error:', error);
-      res.status(400).json({ error: error?.message || 'Failed to export updated document.' });
     }
   });
 

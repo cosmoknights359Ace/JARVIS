@@ -4,7 +4,7 @@ import {
   Cpu,
   Eye,
   Database,
-  FileSpreadsheet,
+  Presentation,
   Sparkles,
   ArrowRight,
   RefreshCw
@@ -96,11 +96,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onSelectView('XFILL')}
+                onClick={() => onSelectView('SLIDES')}
                 className="px-4 py-2.5 rounded-xl bg-orange-500/12 hover:bg-orange-500/20 text-orange-400 border border-orange-500/45 text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap"
               >
-                <FileSpreadsheet size={14} className="text-orange-400" />
-                <span>Launch Xfill Auto-Fill</span>
+                <Presentation size={14} className="text-orange-400" />
+                <span>Launch Xslide Studio</span>
               </button>
 
               <button
@@ -203,11 +203,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {[
               {
-                icon: <FileSpreadsheet size={18} className="text-orange-400" />,
-                title: 'Xfill Document Auto-Fill',
-                desc: 'Upload DOCX, XLSX, or PPTX forms to detect fields, ground accurate answers, and export formatted files',
+                icon: <Presentation size={18} className="text-orange-400" />,
+                title: 'Xslide Presentation Studio',
+                desc: 'Generate themed 16:9 PowerPoint decks with native tables, visuals, and presenter speaker notes',
                 featured: true,
-                onClick: () => onSelectView('XFILL')
+                onClick: () => onSelectView('SLIDES')
               },
               {
                 icon: <Terminal size={18} className="text-orange-500" />,

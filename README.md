@@ -2,7 +2,7 @@
 
 **WORK IN PROGRESS!!**
 
-> **Just A Rather Very Intelligent System** — A private, local-first AI desktop workstation powered by **[Ollama](https://ollama.com)**, featuring an engine-reactive animated HUD, smart model routing, hardware-aware VRAM tiering, **Xfill** document automation, **Xslide** PowerPoint generation, and **Xconvert** universal local file conversion.
+> **Just A Rather Very Intelligent System** — A private, local-first AI desktop workstation powered by **[Ollama](https://ollama.com)**, featuring an engine-reactive animated HUD, smart model routing, hardware-aware VRAM tiering, **Xslide** PowerPoint generation, and **Xconvert** universal local file conversion.
 
 <!-- Tip: Replace this with your actual screenshot or demo GIF once uploaded to GitHub -->
 <!-- ![J.A.R.V.I.S. Desktop UI](assets/jarvis_preview.png) -->
@@ -37,11 +37,6 @@
 - **Persistent Memory Bank & Local Commands:** Store facts (`remember key=value`, `recall key`, `forget key`) injected directly into prompts, plus instant commands (`/status`, `/calc`, `/code`, `/clear`, `/export`).
 - **Voice Input (STT) & Speech Output (TTS):** Hands-free dictation and speech synthesis with mute toggle, voice/rate tuning, and automatic code-block stripping.
 - **Live Engine Diagnostics:** Real-time Ollama probe ping (`ms`), VRAM readiness, Time-to-First-Token (TTFT), and streaming throughput (`tok/s`).
-
-### Xfill — Grounded Document Auto-Fill (`.docx`, `.xlsx`, `.pptx`)
-- Deterministically parses Office XML/workbooks to detect template tags (`{{...}}`), inline blanks (`____`), labelled fields (`Answer:`, `Name:`), Q&A pairs, and empty spreadsheet/table cells without letting the LLM break document layout.
-- Low-hallucination grounded solver (`temperature: 0.1`, JSON-constrained) prioritizes **Memory Bank → Context Notes → Verified Knowledge**, flagging unknown private fields as `[NEEDS INPUT]` instead of fabricating personal info.
-- Review, edit inline, regenerate individual fields, save answers to Memory, and export the completed `.docx`, `.xlsx`, or `.pptx` with original styling preserved.
 
 ### Xslide — Local PowerPoint (`.pptx`) Generator
 - Generates structured 16:9 presentations (5–12 slides) with multiple layouts (*Title Hero*, *Split + Image*, *Bullets*, *Two Column*, *Key Metric*, *Table*) and presenter Speaker Notes.
@@ -85,15 +80,15 @@ ollama --version
 Pull the recommended models used by J.A.R.V.I.S.'s sticky auto-router (or install them later inside the app via **Manage Models**):
 
 ```bash
-# Fast general assistant, Xfill solver, and Xslide generator (~1.9 GB)
+# Fast general assistant and Xslide generator (~1.9 GB)
 ollama pull qwen2.5:3b
 
 # Dedicated coding & technical reasoning model (~4.7 GB)
 ollama pull qwen2.5-coder:7b
 ```
 
-#### Optional: Custom Fine-Tuned `vai-doc:latest` Model (Xfill & Xslide)
-J.A.R.V.I.S. routes **Xfill** and **Xslide** to `vai-doc:latest` by default (automatically falling back to installed models such as `qwen2.5:3b` if `vai-doc:latest` is not installed). To register a local quantized `vai-doc.gguf` model:
+#### Optional: Custom Fine-Tuned `vai-doc:latest` Model (Xslide)
+J.A.R.V.I.S. routes **Xslide** to `vai-doc:latest` by default (automatically falling back to installed models such as `qwen2.5:3b` if `vai-doc:latest` is not installed). To register a local quantized `vai-doc.gguf` model:
 
 1. Place `vai-doc.gguf` inside the `models/` directory (`*.gguf` files are gitignored).
 2. Create the Ollama model using the bundled Modelfile:
@@ -198,13 +193,6 @@ Double-clicking **JARVIS** on your Desktop launches `jarvis_gui.py` silently via
   - `/code <prompt>` — force routing to your coding model
   - `/clear` or `/export` — clear screen or export conversation as `.md`
 
-### Xfill (Grounded Document Auto-Fill)
-1. Open the **`Xfill`** tab in the top navigation bar.
-2. Upload any `.docx`, `.xlsx`, or `.pptx` file (or test immediately with the built-in sample documents).
-3. *(Optional)* Add **Context Notes**, pick an answer style (*Concise*, *Detailed*, *Bullets*), or enable **Strict Context-Only Mode**.
-4. Click **Auto-Fill Detected Fields**—unknown private fields are flagged `[NEEDS INPUT]` instead of hallucinated.
-5. Edit answers inline, save facts to Memory, and click **Export Updated File** with original formatting intact.
-
 ### Xslide (Local PowerPoint Generator)
 1. Open the **`Xslide`** tab in the top navigation bar.
 2. Enter a topic, slide count (`5`–`12`), tone, optional context notes, and choose one of the **4 Visual Theme Presets**.
@@ -257,7 +245,7 @@ Double-clicking **JARVIS** on your Desktop launches `jarvis_gui.py` silently via
 - **Backend:** Node.js, Express 5 (`tsx`)
 - **Native Desktop & Local Converters:** Python 3, `pywebview`, `pystray`, `Pillow`, `xconvert_engine.py`
 - **Local AI & Optional Cloud:** Ollama REST API (`/api/chat`, `/api/tags`, `/api/pull`, `/api/delete`), `@google/genai` (optional server-side fallback)
-- **Document & Presentation Engines:** `jszip`, `exceljs`, `pptxgenjs`
+- **Presentation & Archive Engines:** `jszip`, `pptxgenjs`
 
 ---
 

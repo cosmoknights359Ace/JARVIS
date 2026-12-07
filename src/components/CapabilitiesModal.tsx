@@ -36,12 +36,6 @@ const WORKSPACE_TOOLS: WorkspaceToolEntry[] = [
     description: 'Convert files locally disk-to-disk with zero upload or size limits.'
   },
   {
-    view: 'XFILL',
-    label: 'Xfill (Doc Auto-Fill)',
-    tag: 'DOCX · XLSX · PPTX',
-    description: 'Upload office documents to auto-fill blanks, {{tags}}, and Q&A.'
-  },
-  {
     view: 'SLIDES',
     label: 'Xslide (PPT Studio)',
     tag: '16:9 PowerPoint Decks',
@@ -181,7 +175,7 @@ export const CapabilitiesModal: React.FC<CapabilitiesModalProps> = ({
                       Workspace Tools
                     </h3>
                     <span className="text-xs text-zinc-500 hidden sm:inline">
-                      · Built-in local document, slide, and file studios.
+                      · Built-in local presentation and file studios.
                     </span>
                   </div>
 

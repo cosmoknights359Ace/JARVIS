@@ -72,7 +72,7 @@ export function isHeavyOllamaModel(modelName: string): boolean {
 /**
  * Studio / legacy VRAM guardrail for Ollama `options.num_ctx`:
  * - When `hardware` is supplied, uses dynamic tier rules capped by `defaultCtx`.
- * - Preserves existing 2-arg/3-arg behavior for studio engines (Xfill/Xslide).
+ * - Preserves existing 2-arg/3-arg behavior for studio engines (Xslide).
  */
 export function resolveOllamaNumCtx(
   modelName: string,

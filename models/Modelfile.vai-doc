@@ -1,4 +1,4 @@
-# Ollama Modelfile for vAI-Doc (fine-tuned GGUF for J.A.R.V.I.S Xfill & Xslide)
+# Ollama Modelfile for vAI-Doc (fine-tuned GGUF for J.A.R.V.I.S Xslide)
 # Place your quantized vai-doc.gguf in the same directory (kept out of git via .gitignore)
 # and build locally with:
 #   ollama create vai-doc:latest -f models/Modelfile.vai-doc

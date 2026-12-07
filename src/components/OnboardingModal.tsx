@@ -2,7 +2,6 @@ import React, { useEffect } from 'react';
 import {
   X,
   MessageSquare,
-  FileSpreadsheet,
   Presentation,
   ArrowLeftRight,
   Database,
@@ -33,18 +32,6 @@ const QUICK_START_CARDS: QuickStartCard[] = [
     title: 'Local AI Chat',
     description: 'Private, offline chat with automatic model routing and streaming.',
     targetView: 'CHAT'
-  },
-  {
-    id: 'xfill',
-    icon: <FileSpreadsheet size={16} className="text-orange-400" />,
-    title: 'Xfill (Doc Auto-Fill)',
-    description: (
-      <>
-        Upload DOCX, XLSX, or PPTX files to fill blanks,{' '}
-        <code className="font-mono text-orange-400/90 text-[11px]">{'{{tags}}'}</code>, and Q&amp;A.
-      </>
-    ),
-    targetView: 'XFILL'
   },
   {
     id: 'xslide',
@@ -148,7 +135,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           </button>
         </div>
 
-        {/* 2x3 Feature Grid */}
+        {/* Feature Grid */}
         <div className="p-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {QUICK_START_CARDS.map((card) => {

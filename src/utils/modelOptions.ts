@@ -9,7 +9,7 @@ export const DEFAULT_STUDIO_MODEL = 'vai-doc:latest';
 
 /**
  * Builds an ordered, deduplicated list of Ollama model tags for studio selectors
- * (Xfill, Xslide, and Settings), prioritizing the user's active model, vai-doc:latest,
+ * (Xslide and Settings), prioritizing the user's active model, vai-doc:latest,
  * installed local models, and configured defaults.
  */
 export function buildStudioModelOptions(params: {

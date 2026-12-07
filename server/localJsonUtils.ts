@@ -94,7 +94,7 @@ export function extractJsonPayload(raw: string): any | null {
 }
 
 /**
- * Returns true when an Xfill answer indicates missing/ungrounded information
+ * Returns true when a model answer indicates missing/ungrounded information
  * (including "[NEEDS INPUT]" and vai-doc's tuned "I don't know." response).
  */
 export function isMissingFieldAnswer(answer: string): boolean {

@@ -26,15 +26,15 @@ test('saveBlobFile delegates to window.pywebview.api.save_file when present', as
   };
 
   try {
-    const blob = new Blob(['hello xfill'], { type: 'text/plain' });
-    const res = await saveBlobFile(blob, 'report_filled.docx');
+    const blob = new Blob(['hello jarvis'], { type: 'text/plain' });
+    const res = await saveBlobFile(blob, 'report_export.pptx');
 
     assert.equal(res.saved, true);
     assert.equal(res.method, 'desktop');
-    assert.equal(res.path, 'C:\\Users\\demo\\Downloads\\report_filled.docx');
+    assert.equal(res.path, 'C:\\Users\\demo\\Downloads\\report_export.pptx');
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].filename, 'report_filled.docx');
-    assert.equal(Buffer.from(calls[0].base64Data, 'base64').toString('utf8'), 'hello xfill');
+    assert.equal(calls[0].filename, 'report_export.pptx');
+    assert.equal(Buffer.from(calls[0].base64Data, 'base64').toString('utf8'), 'hello jarvis');
   } finally {
     (globalThis as any).window = prevWindow;
   }

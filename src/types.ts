@@ -1,4 +1,4 @@
-export type NavView = 'HOME' | 'CHAT' | 'XFILL' | 'SLIDES' | 'xconvert' | 'VISION' | 'MEMORY' | 'SETTINGS';
+export type NavView = 'HOME' | 'CHAT' | 'SLIDES' | 'xconvert' | 'VISION' | 'MEMORY' | 'SETTINGS';
 
 export type MessageRole = 'user' | 'assist' | 'system' | 'boot';
 
@@ -84,7 +84,6 @@ export interface JarvisSettings {
   generalModel: string;
   codingModel: string;
   visionModel: string;
-  xfillModel: string;
   slidesModel: string;
   ollamaHost: string;
   temperature: number;
@@ -103,41 +102,6 @@ export interface VisionDetection {
   confidence: number;
   description: string;
   status: string;
-}
-
-export type XfillFileType = 'docx' | 'xlsx' | 'pptx';
-export type XfillSlotKind = 'placeholder' | 'question' | 'blank_field' | 'table_cell';
-export type XfillSource = 'memory' | 'context' | 'knowledge' | 'missing' | 'user' | 'pending';
-export type XfillConfidence = 'high' | 'medium' | 'needs_input' | 'pending';
-
-export interface XfillSlot {
-  id: string;
-  location: string;
-  kind: XfillSlotKind;
-  prompt: string;
-  originalText: string;
-  context: string;
-  value: string;
-  source: XfillSource;
-  confidence: XfillConfidence;
-  reasoning?: string;
-  editedByUser?: boolean;
-}
-
-export interface XfillDocument {
-  docId: string;
-  fileName: string;
-  fileType: XfillFileType;
-  sizeBytes: number;
-  summary: string;
-  slots: XfillSlot[];
-}
-
-export interface XfillOptions {
-  contextNotes: string;
-  strictGrounding: boolean;
-  answerStyle: 'concise' | 'detailed' | 'bullets';
-  customInstructions: string;
 }
 
 export type SlideThemeId =

@@ -10,7 +10,6 @@ import {
   Trash2,
   Check,
   X,
-  Sparkles,
   Presentation,
   ArrowLeftRight,
   Download
@@ -177,9 +176,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Views
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            {(['CHAT', 'XFILL', 'SLIDES', 'xconvert', 'SETTINGS'] as NavView[]).map((v) => {
+            {(['CHAT', 'SLIDES', 'xconvert', 'SETTINGS'] as NavView[]).map((v) => {
               const isActive = currentView === v;
-              const isFeatured = v === 'XFILL' || v === 'SLIDES' || v === 'xconvert';
+              const isFeatured = v === 'SLIDES' || v === 'xconvert';
               return (
                 <button
                   type="button"
@@ -198,14 +197,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 border border-transparent'
                   }`}
                 >
-                  {v === 'XFILL' && <Sparkles size={12} className={isActive ? 'text-black' : 'text-cyan-300'} />}
                   {v === 'SLIDES' && <Presentation size={12} className={isActive ? 'text-black' : 'text-cyan-300'} />}
                   {v === 'xconvert' && <ArrowLeftRight size={12} className={isActive ? 'text-black' : 'text-cyan-300'} />}
                   <span>
                     {v === 'CHAT'
                       ? 'Assistant'
-                      : v === 'XFILL'
-                      ? 'Xfill'
                       : v === 'SLIDES'
                       ? 'Xslide'
                       : v === 'xconvert'

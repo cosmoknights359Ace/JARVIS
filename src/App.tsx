@@ -11,7 +11,6 @@ import { Topbar } from './components/Topbar';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { HomeView } from './components/HomeView';
-import { XfillView } from './components/XfillView';
 import { SlidesView } from './components/SlidesView';
 import { XconvertView } from './components/XconvertView';
 import { VisionView } from './components/VisionView';
@@ -38,7 +37,6 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   generalModel: 'qwen2.5:3b',
   codingModel: 'qwen2.5-coder:7b',
   visionModel: 'llama3.2-vision:latest',
-  xfillModel: 'vai-doc:latest',
   slidesModel: 'vai-doc:latest',
   ollamaHost: 'http://localhost:11434',
   temperature: 0.7,
@@ -926,16 +924,6 @@ export const App: React.FC = () => {
               }}
               onOpenCapabilities={() => setShowCapabilities(true)}
               onRefreshOllama={checkOllamaHealth}
-            />
-          )}
-
-          {currentView === 'XFILL' && (
-            <XfillView
-              settings={settings}
-              onUpdateSettings={setSettings}
-              memory={memory}
-              onUpdateMemory={setMemory}
-              stats={stats}
             />
           )}
 

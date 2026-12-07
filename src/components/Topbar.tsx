@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, Sparkles, Presentation, ArrowLeftRight, HelpCircle } from 'lucide-react';
+import { Menu, Presentation, ArrowLeftRight, HelpCircle } from 'lucide-react';
 import { NavView } from '../types';
 import { JarvisBrandLogo } from './JarvisBrandLogo';
 
@@ -20,7 +20,6 @@ export const Topbar: React.FC<TopbarProps> = ({
 }) => {
   const navItems: { view: NavView; label: string; featured?: boolean }[] = [
     { view: 'CHAT', label: 'Assistant' },
-    { view: 'XFILL', label: 'Xfill', featured: true },
     { view: 'SLIDES', label: 'Xslide', featured: true },
     { view: 'xconvert', label: 'Xconvert', featured: true },
     { view: 'SETTINGS', label: 'Settings' }
@@ -74,10 +73,8 @@ export const Topbar: React.FC<TopbarProps> = ({
               >
                 {item.view === 'SLIDES' ? (
                   <Presentation size={13} className={isActive ? 'text-black' : 'text-cyan-300'} />
-                ) : item.view === 'xconvert' ? (
-                  <ArrowLeftRight size={13} className={isActive ? 'text-black' : 'text-cyan-300'} />
                 ) : (
-                  <Sparkles size={13} className={isActive ? 'text-black' : 'text-cyan-300'} />
+                  <ArrowLeftRight size={13} className={isActive ? 'text-black' : 'text-cyan-300'} />
                 )}
                 <span>{item.label}</span>
               </a>
