@@ -27,6 +27,7 @@ export interface ChatMessage {
   id: string;
   role: MessageRole;
   content: string;
+  thinking?: string;
   timestamp: string;
   model?: string;
   provider?: 'ollama' | 'gemini' | 'command';
@@ -36,6 +37,7 @@ export interface ChatMessage {
   doneReason?: string;
   stoppedByUser?: boolean;
   isError?: boolean;
+  hasImage?: boolean;
 }
 
 export interface ChatSession {
@@ -50,7 +52,14 @@ export type MemoryStore = Record<string, string>;
 
 export interface OllamaInstalledModel {
   name: string;
+  paramSizeB: number | null;
+  sizeBytes: number | null;
   size: number | null;
+  tierBadge: ModelFitBadge;
+  supportsThinking: boolean;
+  supportsVision: boolean;
+  isChat: boolean;
+  capabilities?: string[];
   modifiedAt?: string;
   parameterSize?: string;
   quantizationLevel?: string;
@@ -89,6 +98,7 @@ export interface JarvisSettings {
   temperature: number;
   maxTokens: number;
   keepAliveMinutes: number;
+  thinkEnabled: boolean;
   voiceEnabled: boolean;
   sfxEnabled: boolean;
   handsFreeMode: boolean;

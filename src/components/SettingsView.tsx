@@ -58,6 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const studioModelSuggestions = buildStudioModelOptions({
     activeModel: settings.slidesModel || DEFAULT_STUDIO_MODEL,
     installedModels: stats.installedModels,
+    installedModelDetails: stats.installedModelDetails,
     generalModel: settings.generalModel,
     codingModel: settings.codingModel
   });
@@ -151,7 +152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full bg-[#070709] border border-zinc-800 rounded-xl px-3.5 py-2 font-mono text-zinc-100 focus:outline-none focus:border-orange-500"
               />
               <span className="text-[11px] text-zinc-500 mt-1 block">
-                Used for general chat (default: qwen2.5:3b)
+                Used for general chat (default: qwen3.5:2b / qwen3:4b)
               </span>
             </div>
 
@@ -166,7 +167,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full bg-[#070709] border border-zinc-800 rounded-xl px-3.5 py-2 font-mono text-zinc-100 focus:outline-none focus:border-orange-500"
               />
               <span className="text-[11px] text-zinc-500 mt-1 block">
-                Auto-selected on coding keywords (default: qwen2.5-coder:7b)
+                Auto-selected on coding keywords (default: qwen2.5-coder:3b)
               </span>
             </div>
 
@@ -180,11 +181,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 list="ollama-studio-models"
                 value={settings.slidesModel || DEFAULT_STUDIO_MODEL}
                 onChange={(e) => handleChange('slidesModel', e.target.value)}
-                placeholder="vai-doc:latest"
+                placeholder="auto"
                 className="w-full bg-[#070709] border border-zinc-800 rounded-xl px-3.5 py-2 font-mono text-zinc-100 focus:outline-none focus:border-orange-500"
               />
               <span className="text-[11px] text-zinc-500 mt-1 block">
-                Fine-tuned GGUF / Ollama model for Xslide (default: vai-doc:latest)
+                Auto-routes to installed Qwen 3 / 3.5 model with thinking disabled (default: auto)
               </span>
             </div>
 
@@ -202,10 +203,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="text"
                 value={settings.visionModel}
                 onChange={(e) => handleChange('visionModel', e.target.value)}
+                placeholder="auto"
                 className="w-full bg-[#070709] border border-zinc-800 rounded-xl px-3.5 py-2 font-mono text-zinc-100 focus:outline-none focus:border-orange-500"
               />
               <span className="text-[11px] text-zinc-500 mt-1 block">
-                Used in Vision analyzer (default: llama3.2-vision:latest)
+                Auto-selects installed native vision model (qwen3.5 / qwen3-vl, default: auto)
               </span>
             </div>
 

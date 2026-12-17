@@ -39,6 +39,7 @@ import {
   DEFAULT_STUDIO_MODEL,
   formatModelOptionLabel
 } from '../utils/modelOptions';
+import { selectBestModelForTier } from '../utils/hardwareTier';
 import { saveBlobFile } from '../utils/fileDownload';
 
 interface SlidesViewProps {
@@ -256,9 +257,24 @@ export const SlidesView: React.FC<SlidesViewProps> = ({
   }, [showConsentModal]);
 
   const resolvedModelName = (settings.slidesModel || DEFAULT_STUDIO_MODEL).trim();
+  const slidesAutoTarget =
+    selectBestModelForTier(
+      stats.installedModelDetails.length > 0
+        ? stats.installedModelDetails
+        : stats.installedModels,
+      {
+        hardware: stats.hardware,
+        preferSlides: true,
+        preferredDefault: 'qwen3:4b',
+        allowUnfitFallback: true
+      }
+    ) ||
+    stats.resolvedModel ||
+    'qwen3:4b';
   const modelOptions = buildStudioModelOptions({
     activeModel: resolvedModelName,
     installedModels: stats.installedModels,
+    installedModelDetails: stats.installedModelDetails,
     generalModel: settings.generalModel,
     codingModel: settings.codingModel
   });
@@ -1061,7 +1077,11 @@ export const SlidesView: React.FC<SlidesViewProps> = ({
           <div className="text-xs text-zinc-500 mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
             <span>
               {stats.ollamaReachable
-                ? `Local Ollama · ${resolvedModelName}`
+                ? `Local Ollama · ${
+                    resolvedModelName === 'auto'
+                      ? `auto (${slidesAutoTarget})`
+                      : resolvedModelName
+                  }`
                 : 'Gemini Cloud Fallback · gemini-4-hydrogen'}
             </span>
             <span aria-hidden="true">·</span>
@@ -1093,7 +1113,12 @@ export const SlidesView: React.FC<SlidesViewProps> = ({
             >
               {modelOptions.map((m) => (
                 <option key={m} value={m} className="bg-[#111115] text-zinc-100">
-                  {formatModelOptionLabel(m)}
+                  {formatModelOptionLabel(
+                    m,
+                    slidesAutoTarget,
+                    stats.hardware,
+                    stats.installedModelDetails
+                  )}
                 </option>
               ))}
             </select>

@@ -99,17 +99,19 @@ test('isModelTagInstalled matches bare and :latest tags', () => {
 test('RECOMMENDED_OLLAMA_MODELS and STARTER_PROMPTS include all required entries and hardware fit badges', () => {
   const tags = RECOMMENDED_OLLAMA_MODELS.map((m) => m.tag);
   assert.deepEqual(tags, [
-    'qwen2.5:3b',
+    'qwen3.5:2b',
+    'qwen3:4b',
+    'qwen3.5:4b',
     'qwen2.5-coder:3b',
     'qwen2.5-coder:7b',
-    'llama3.2:3b',
-    'qwen2.5:14b'
+    'qwen3.5:9b'
   ]);
 
   const entryGpu = buildHardwareProfile('RTX 3050', 4, 16);
-  assert.equal(getModelFitBadge('qwen2.5:3b', entryGpu), 'Optimal');
+  assert.equal(getModelFitBadge('qwen3.5:2b', entryGpu), 'Optimal');
+  assert.equal(getModelFitBadge('qwen3:4b', entryGpu), 'Optimal');
   assert.equal(getModelFitBadge('qwen2.5-coder:7b', entryGpu), 'Heavy');
-  assert.equal(getModelFitBadge('qwen2.5:14b', entryGpu), 'Too Heavy');
+  assert.equal(getModelFitBadge('qwen3.5:9b', entryGpu), 'Heavy');
 
   assert.equal(STARTER_PROMPTS.length, 4);
   assert.deepEqual(

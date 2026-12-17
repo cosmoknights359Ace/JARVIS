@@ -28,7 +28,11 @@ import {
   Bug,
   BookOpen,
   FileCode2,
-  Database
+  Database,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  Paperclip
 } from 'lucide-react';
 import { ChatMessage, JarvisSettings, MemoryStore, SystemStats } from '../types';
 import { QUICK_SLASH_COMMANDS, QuickSlashCommand } from '../services/jarvisBrain';
@@ -37,8 +41,17 @@ import { sfx } from '../services/soundEffects';
 import { ArcReactor } from './ArcReactor';
 import { JarvisHudCore } from './JarvisHudCore';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { formatModelOptionLabel, getModelOptionBadge } from '../utils/modelOptions';
-import { resolveTierNumCtx } from '../utils/hardwareTier';
+import {
+  filterChatModels,
+  findModelDescriptor,
+  formatModelOptionLabel,
+  getModelOptionBadge
+} from '../utils/modelOptions';
+import {
+  isEmbeddingOrNonChatModel,
+  resolveTierNumCtx,
+  supportsThinkingModel
+} from '../utils/hardwareTier';
 import { formatWelcomeStatus, resolveHudEngineState } from '../utils/hudGeometry';
 import {
   MANAGE_MODELS_SELECT_VALUE,
@@ -123,6 +136,11 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
     onContinue
   }) => {
     const isUser = m.role === 'user';
+    const [userToggledThinking, setUserToggledThinking] = useState<boolean | null>(null);
+    const hasThinking = !isUser && typeof m.thinking === 'string' && m.thinking.trim().length > 0;
+    const isThinkingPhase = Boolean(isStreamingMessage && hasThinking && !m.content);
+    const isThinkingExpanded =
+      userToggledThinking !== null ? userToggledThinking : isThinkingPhase;
 
     return (
       <div className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
@@ -208,9 +226,17 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
                 </div>
               </div>
             ) : (
-              <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                {m.content}
-              </p>
+              <div className="space-y-1.5">
+                {m.hasImage && (
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-orange-300/90">
+                    <ImageIcon size={12} />
+                    <span>Image attached</span>
+                  </div>
+                )}
+                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+                  {m.content}
+                </p>
+              </div>
             )
           ) : m.isError ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -228,18 +254,60 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
                 <span>Retry</span>
               </button>
             </div>
-          ) : !m.content && isStreamingMessage ? (
+          ) : !m.content && !hasThinking && isStreamingMessage ? (
             <PreTtftModelLoader
               model={m.model || resolvedModel}
               provider={m.provider}
               activeProvider={activeProvider}
             />
           ) : (
-            <MarkdownRenderer
-              content={m.content}
-              messageId={m.id}
-              isStreaming={isStreamingMessage}
-            />
+            <div className="space-y-3">
+              {hasThinking && (
+                <div
+                  data-testid="thinking-accordion"
+                  className="rounded-xl bg-[#0A0A0E] border border-zinc-800/80 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isThinkingExpanded}
+                    onClick={() => setUserToggledThinking(!isThinkingExpanded)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/50 transition-colors text-left"
+                  >
+                    <span className="flex items-center gap-2 font-mono">
+                      {isThinkingPhase ? (
+                        <Loader2 size={13} className="text-orange-400 animate-spin shrink-0" />
+                      ) : (
+                        <Brain size={13} className="text-orange-400 shrink-0" />
+                      )}
+                      <span className={isThinkingPhase ? 'text-orange-300' : 'text-zinc-300'}>
+                        {isThinkingPhase ? 'Thinking...' : 'Thought Process'}
+                      </span>
+                    </span>
+                    <span className="text-zinc-500 shrink-0">
+                      {isThinkingExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </span>
+                  </button>
+                  {isThinkingExpanded && (
+                    <div className="px-3 pb-3 pt-1.5 border-t border-zinc-800/70 text-xs font-mono text-zinc-400 whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto">
+                      {m.thinking}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {m.content ? (
+                <MarkdownRenderer
+                  content={m.content}
+                  messageId={m.id}
+                  isStreaming={isStreamingMessage}
+                />
+              ) : isStreamingMessage ? (
+                <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
+                  <Loader2 size={13} className="text-orange-400 animate-spin shrink-0" />
+                  <span>Synthesizing final response...</span>
+                </div>
+              ) : null}
+            </div>
           )}
         </div>
 
@@ -341,7 +409,7 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
 interface ChatViewProps {
   messages: ChatMessage[];
   isStreaming: boolean;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string, images?: string[]) => void;
   onStopStreaming: () => void;
   onRegenerate: () => void;
   onContinueMessage: (messageId: string) => void;
@@ -400,6 +468,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [ollamaBannerDismissed, setOllamaBannerDismissed] = useState(false);
   const [isRetryingOllama, setIsRetryingOllama] = useState(false);
+  const [attachedImages, setAttachedImages] = useState<
+    Array<{ name: string; base64: string; dataUrl: string }>
+  >([]);
 
   // Input history buffer (Up/Down arrow key support)
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -408,6 +479,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const imageUploadRef = useRef<HTMLInputElement>(null);
 
   // Auto-grow textarea smoothly up to 180px
   const resizeTextarea = useCallback(() => {
@@ -480,16 +552,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    files.slice(0, 4).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const dataUrl = typeof ev.target?.result === 'string' ? ev.target.result : '';
+        const commaIdx = dataUrl.indexOf(',');
+        if (!dataUrl || commaIdx === -1) return;
+        const base64 = dataUrl.slice(commaIdx + 1);
+        setAttachedImages((prev) => [
+          ...prev.slice(0, 3),
+          { name: file.name, base64, dataUrl }
+        ]);
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
   const handleSend = () => {
     const trimmed = inputText.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && attachedImages.length === 0) || isStreaming) return;
 
     sfx.playClick();
-    userHistoryRef.current.push(trimmed);
+    if (trimmed) {
+      userHistoryRef.current.push(trimmed);
+    }
     setHistoryIndex(-1);
     setInputText('');
+    const imagesToSend = attachedImages.map((img) => img.base64);
+    setAttachedImages([]);
     setIsNearBottom(true);
-    onSendMessage(trimmed);
+    onSendMessage(
+      trimmed || 'Analyze the attached image.',
+      imagesToSend.length > 0 ? imagesToSend : undefined
+    );
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -633,9 +733,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onEditMessage(targetId, trimmed);
   }, [editingMsgId, editingText, isStreaming, onEditMessage]);
 
-  const modelChoices = Array.from(
-    new Set(['auto', settings.generalModel, settings.codingModel, ...stats.installedModels])
+  const installedChatModels = filterChatModels(
+    stats.installedModels,
+    stats.installedModelDetails
   );
+  const rawChoices =
+    installedChatModels.length > 0
+      ? ['auto', selectedModel, ...installedChatModels]
+      : ['auto', selectedModel, settings.generalModel, settings.codingModel];
+  const modelChoices = Array.from(
+    new Set(
+      rawChoices.filter((m) => {
+        if (!m) return false;
+        if (m === 'auto') return true;
+        const detail = stats.installedModelDetails.find(
+          (d) => d.name.toLowerCase() === m.toLowerCase()
+        );
+        if (detail?.isChat === false) return false;
+        return !isEmbeddingOrNonChatModel(m, detail?.capabilities);
+      })
+    )
+  );
+
+  const activeTargetModel = selectedModel === 'auto' ? stats.resolvedModel : selectedModel;
+  const activeModelDesc = findModelDescriptor(activeTargetModel, stats.installedModelDetails);
+  const activeSupportsThinking =
+    typeof activeModelDesc !== 'string' && typeof activeModelDesc.supportsThinking === 'boolean'
+      ? activeModelDesc.supportsThinking
+      : supportsThinkingModel(activeTargetModel);
+  const thinkToggleActive = Boolean(settings.thinkEnabled) && activeSupportsThinking;
 
   const handleQuickAddMemory = (e: React.FormEvent) => {
     e.preventDefault();
@@ -733,6 +859,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Multi-Line Elevated Composer Surface */}
       <div className="rounded-2xl bg-[#111115] border border-zinc-800/90 focus-within:border-orange-500/70 shadow-2xl p-3 transition-colors">
+        <input
+          ref={imageUploadRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          onChange={handleImageFileChange}
+          className="hidden"
+        />
+
+        {attachedImages.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-1 pb-2.5 mb-2 border-b border-zinc-800/70">
+            {attachedImages.map((img, idx) => (
+              <div
+                key={`${img.name}-${idx}`}
+                className="flex items-center gap-2 pr-1.5 pl-1 py-1 rounded-lg bg-[#070709] border border-orange-500/35 text-xs text-zinc-200"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.name}
+                  className="w-7 h-7 rounded object-cover border border-zinc-800"
+                />
+                <span className="max-w-[120px] truncate font-mono text-[11px]">{img.name}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  aria-label={`Remove ${img.name}`}
+                  className="p-0.5 rounded text-zinc-500 hover:text-zinc-200"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            <span className="text-[11px] font-mono text-orange-400/90">
+              Vision route active
+            </span>
+          </div>
+        )}
+
         <div className="flex items-start gap-2.5 px-1 py-1">
           <Terminal size={16} className="text-orange-500 shrink-0 mt-1" />
           <textarea
@@ -765,6 +931,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               {showAttachMenu && (
                 <div className="absolute bottom-10 left-0 w-52 rounded-xl bg-[#111115] border border-zinc-800 shadow-2xl p-1.5 z-30 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      imageUploadRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-zinc-200 hover:bg-zinc-800 transition-colors text-left"
+                  >
+                    <Paperclip size={14} className="text-orange-500" />
+                    <span>Attach Image (Vision)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -847,6 +1024,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </span>
             </button>
 
+            <button
+              type="button"
+              data-testid="think-toggle"
+              disabled={!activeSupportsThinking && !settings.thinkEnabled}
+              onClick={() => {
+                sfx.playClick();
+                onUpdateSettings({
+                  ...settings,
+                  thinkEnabled: !settings.thinkEnabled
+                });
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                thinkToggleActive
+                  ? 'bg-orange-500/15 border-orange-500/40 text-orange-400 font-medium'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title={
+                activeSupportsThinking
+                  ? 'Toggle native Ollama thinking mode (Off = instant replies)'
+                  : 'Active model does not support native thinking mode'
+              }
+            >
+              <Brain size={12} />
+              <span>Think: {thinkToggleActive ? 'On' : 'Off'}</span>
+            </button>
+
             {speakingMsgId && (
               <button
                 type="button"
@@ -860,7 +1063,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
           </div>
 
-          {/* Right Controls: Model Route + Mic + Send/Stop */}
+          {/* Right Controls: Model Route + Attach + Mic + Send/Stop */}
           <div className="flex items-center gap-2 w-full sm:w-auto min-w-0 justify-end">
             <select
               value={selectedModel}
@@ -874,20 +1077,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
               aria-label="Select AI Model"
               title={
                 stats.hardware
-                  ? `${stats.resolvedModel} · ${getModelOptionBadge(stats.resolvedModel, stats.hardware)} · ${resolveTierNumCtx(stats.resolvedModel, stats.hardware)} ctx (${stats.hardware.tier})`
+                  ? `${stats.resolvedModel} · ${getModelOptionBadge(
+                      stats.resolvedModel,
+                      stats.hardware,
+                      stats.installedModelDetails
+                    )} · ${resolveTierNumCtx(
+                      findModelDescriptor(stats.resolvedModel, stats.installedModelDetails),
+                      stats.hardware
+                    )} ctx (${stats.hardware.tier})`
                   : undefined
               }
               className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-300 focus:outline-none focus:border-orange-500 min-w-0 flex-1 sm:flex-none sm:max-w-[250px] truncate"
             >
               {modelChoices.map((m) => (
                 <option key={m} value={m}>
-                  {formatModelOptionLabel(m, stats.resolvedModel, stats.hardware)}
+                  {formatModelOptionLabel(
+                    m,
+                    stats.resolvedModel,
+                    stats.hardware,
+                    stats.installedModelDetails
+                  )}
                 </option>
               ))}
               <option value={MANAGE_MODELS_SELECT_VALUE}>
                 Manage Models...
               </option>
             </select>
+
+            <button
+              type="button"
+              onClick={() => imageUploadRef.current?.click()}
+              title="Attach image for vision chat"
+              aria-label="Attach image"
+              className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                attachedImages.length > 0
+                  ? 'bg-orange-500/15 text-orange-400'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+              }`}
+            >
+              <Paperclip size={15} />
+            </button>
 
             <button
               type="button"
@@ -920,7 +1149,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 id="sendBtn"
                 onClick={handleSend}
-                disabled={!inputText.trim()}
+                disabled={!inputText.trim() && attachedImages.length === 0}
                 title="Send message (Enter)"
                 className="px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-40 disabled:hover:bg-orange-500 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
               >

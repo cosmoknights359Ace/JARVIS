@@ -22,7 +22,11 @@ import {
 import {
   formatHardwareReadout,
   getModelFitBadge,
-  ModelFitBadge
+  isEmbeddingOrNonChatModel,
+  ModelFitBadge,
+  resolveModelParamsB,
+  supportsThinkingModel,
+  supportsVisionModel
 } from '../utils/hardwareTier';
 import { deleteOllamaModel, pullOllamaModelStream } from '../services/jarvisBrain';
 import { sfx } from '../services/soundEffects';
@@ -131,7 +135,16 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
   const installedList: OllamaInstalledModel[] =
     stats.installedModelDetails.length > 0
       ? stats.installedModelDetails
-      : stats.installedModels.map((name) => ({ name, size: null }));
+      : stats.installedModels.map((name) => ({
+          name,
+          paramSizeB: resolveModelParamsB(name),
+          sizeBytes: null,
+          size: null,
+          tierBadge: getModelFitBadge(name, stats.hardware),
+          supportsThinking: supportsThinkingModel(name),
+          supportsVision: supportsVisionModel(name),
+          isChat: !isEmbeddingOrNonChatModel(name)
+        }));
 
   const handleRefresh = async () => {
     sfx.playClick();
@@ -165,7 +178,7 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
   const startPullModel = async (rawTag: string) => {
     const tag = rawTag.trim();
     if (!isValidOllamaModelTag(tag)) {
-      setCustomInputError('Enter a valid Ollama model tag (e.g. qwen2.5:3b or gemma4).');
+      setCustomInputError('Enter a valid Ollama model tag (e.g. qwen3.5:2b or qwen3:4b).');
       return;
     }
     if (pullState?.inProgress) return;
@@ -571,13 +584,14 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
             ) : (
               <div className="divide-y divide-zinc-900 border border-zinc-800/90 rounded-xl bg-[#070709]">
                 {installedList.map((item) => {
-                  const fitBadge = getModelFitBadge(item.name, stats.hardware);
+                  const fitBadge = item.tierBadge || getModelFitBadge(item, stats.hardware);
                   const isActive =
                     selectedModel.toLowerCase() === item.name.toLowerCase() ||
                     (selectedModel === 'auto' &&
                       stats.resolvedModel.toLowerCase() === item.name.toLowerCase());
                   const isConfirming = confirmDeleteModel === item.name;
                   const isDeletingThis = deletingModel === item.name;
+                  const isNonChat = item.isChat === false || isEmbeddingOrNonChatModel(item.name, item.capabilities);
 
                   return (
                     <div
@@ -592,6 +606,11 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                           {isActive && (
                             <span className="text-[11px] font-mono text-orange-400">
                               Active
+                            </span>
+                          )}
+                          {isNonChat && (
+                            <span className="text-[11px] font-mono text-zinc-500">
+                              Embedding / Non-Chat
                             </span>
                           )}
                         </div>
@@ -609,8 +628,24 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                               <span>{item.quantizationLevel}</span>
                             </>
                           )}
-                          <span aria-hidden="true" className="text-zinc-700">·</span>
-                          <span className={getFitBadgeTone(fitBadge)}>{fitBadge}</span>
+                          {!isNonChat && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-700">·</span>
+                              <span className={getFitBadgeTone(fitBadge)}>{fitBadge}</span>
+                            </>
+                          )}
+                          {item.supportsThinking && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-700">·</span>
+                              <span className="text-orange-300/90">Thinking</span>
+                            </>
+                          )}
+                          {item.supportsVision && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-700">·</span>
+                              <span className="text-sky-300/90">Vision</span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -642,7 +677,7 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                           </>
                         ) : (
                           <>
-                            {selectedModel.toLowerCase() !== item.name.toLowerCase() && (
+                            {!isNonChat && selectedModel.toLowerCase() !== item.name.toLowerCase() && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -716,6 +751,18 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                           <span className={`font-mono font-medium ${getFitBadgeTone(fitBadge)}`}>
                             {fitBadge}
                           </span>
+                          {spec.supportsThinking && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-700">·</span>
+                              <span className="font-mono text-orange-300/90">Thinking</span>
+                            </>
+                          )}
+                          {spec.supportsVision && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-700">·</span>
+                              <span className="font-mono text-sky-300/90">Vision</span>
+                            </>
+                          )}
                         </div>
                         <p className="text-xs text-zinc-500 leading-relaxed">
                           {spec.summary}

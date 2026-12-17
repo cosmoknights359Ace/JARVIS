@@ -34,6 +34,9 @@ import {
   validateDeckJson
 } from './slidesUtils.ts';
 import { resolveOllamaNumCtx } from './ollamaStreamUtils.ts';
+import { resolveSafeOllamaHost } from './modelManagerUtils.ts';
+import { getCachedHardwareProfile } from './hardwareProbe.ts';
+import { ModelMetadataInput } from '../src/utils/hardwareTier.ts';
 
 const PptxGenJS: any = (PptxGenJSModule as any).default || PptxGenJSModule;
 
@@ -211,12 +214,12 @@ async function callOllamaJson(
   modelName: string,
   keepAliveMinutes: number
 ): Promise<{ data: any; modelUsed: string } | null> {
-  const cleanHost = (ollamaHost || 'http://127.0.0.1:11434')
-    .replace(/\/+$/, '')
-    .replace('localhost', '127.0.0.1');
+  const safeHost = resolveSafeOllamaHost(ollamaHost);
+  if (!safeHost.ok) return null;
+  const cleanHost = safeHost.host;
 
-  // 1. Fast reachability probe (1.2s) + installed model discovery
-  let installedModels: string[] = [];
+  // 1. Fast reachability probe (1.2s) + installed model metadata discovery
+  let installedModels: ModelMetadataInput[] = [];
   const probeCtrl = new AbortController();
   const probeTimer = setTimeout(() => probeCtrl.abort(), 1200);
   try {
@@ -228,20 +231,36 @@ async function callOllamaJson(
     if (!probeRes.ok) return null;
     const tagData: any = await probeRes.json().catch(() => null);
     if (Array.isArray(tagData?.models)) {
-      installedModels = tagData.models.map((m: any) => m?.name).filter(Boolean);
+      installedModels = tagData.models
+        .filter((m: any) => typeof m?.name === 'string' && m.name.trim())
+        .map((m: any) => ({
+          name: String(m.name).trim(),
+          sizeBytes: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null,
+          parameterSize:
+            typeof m?.details?.parameter_size === 'string'
+              ? m.details.parameter_size
+              : undefined
+        }));
     }
   } catch {
     clearTimeout(probeTimer);
     return null;
   }
 
+  const hardware = getCachedHardwareProfile();
   const effectiveModel = resolveAvailableOllamaModel(
     modelName || DEFAULT_STUDIO_MODEL,
     installedModels,
-    'qwen2.5:3b'
+    'qwen3:4b',
+    hardware,
+    { preferSlides: true }
   );
+  const selectedDescriptor =
+    installedModels.find((m) => m.name.toLowerCase() === effectiveModel.toLowerCase()) ||
+    effectiveModel;
 
-  // 2. Full local generation (120s timeout)
+  // 2. Full local generation (120s timeout) with explicit top-level `think: false`
+  //    so Qwen 3 / 3.5 structured JSON generation never stalls or returns empty content.
   const chatCtrl = new AbortController();
   const chatTimer = setTimeout(() => chatCtrl.abort(), 120000);
   try {
@@ -252,11 +271,12 @@ async function callOllamaJson(
       body: JSON.stringify({
         model: effectiveModel,
         stream: false,
+        think: false,
         format: 'json',
         keep_alive: `${keepAliveMinutes || 30}m`,
         options: {
           temperature: 0.2,
-          num_ctx: resolveOllamaNumCtx(effectiveModel, DEFAULT_STUDIO_NUM_CTX),
+          num_ctx: resolveOllamaNumCtx(selectedDescriptor, DEFAULT_STUDIO_NUM_CTX, 2048, hardware),
           num_predict: 3500
         },
         messages: [
@@ -281,7 +301,7 @@ async function callOllamaJson(
   }
 }
 
-const GEMINI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 async function generateJsonWithGemini(
   aiClient: GoogleGenAI,

@@ -30,18 +30,19 @@ import { SpeechService } from './services/speech';
 import { getShort, getSeal, verifyAttributionReport } from './services/attribution';
 import { sfx } from './services/soundEffects';
 import { saveBlobFile } from './utils/fileDownload';
-import { selectBestModelForTier } from './utils/hardwareTier';
+import { selectBestModelForTier, supportsThinkingModel } from './utils/hardwareTier';
 
 const DEFAULT_SETTINGS: JarvisSettings = {
   model: 'auto',
-  generalModel: 'qwen2.5:3b',
-  codingModel: 'qwen2.5-coder:7b',
-  visionModel: 'llama3.2-vision:latest',
-  slidesModel: 'vai-doc:latest',
+  generalModel: 'qwen3.5:2b',
+  codingModel: 'qwen2.5-coder:3b',
+  visionModel: 'auto',
+  slidesModel: 'auto',
   ollamaHost: 'http://localhost:11434',
   temperature: 0.7,
   maxTokens: 1024,
   keepAliveMinutes: 30,
+  thinkEnabled: false,
   voiceEnabled: true,
   sfxEnabled: true,
   handsFreeMode: false,
@@ -114,7 +115,7 @@ export const App: React.FC = () => {
         ? JSON.parse(saved)
         : {
             assistant: 'J.A.R.V.I.S',
-            routing: 'Sticky Auto (qwen2.5:3b / qwen2.5-coder:7b)',
+            routing: 'Sticky Auto (qwen3.5:2b / qwen2.5-coder:3b)',
             interface_theme: 'Obsidian & Orange'
           };
     } catch {
@@ -177,7 +178,8 @@ export const App: React.FC = () => {
   const streamPendingRef = useRef<{
     sessionId: string;
     messageId: string;
-    content: string;
+    content?: string;
+    thinking?: string;
   } | null>(null);
   const streamFlushTimerRef = useRef<number | null>(null);
 
@@ -196,7 +198,13 @@ export const App: React.FC = () => {
           ? {
               ...s,
               messages: s.messages.map((m) =>
-                m.id === pending.messageId ? { ...m, content: pending.content } : m
+                m.id === pending.messageId
+                  ? {
+                      ...m,
+                      ...(pending.content !== undefined ? { content: pending.content } : {}),
+                      ...(pending.thinking !== undefined ? { thinking: pending.thinking } : {})
+                    }
+                  : m
               )
             }
           : s
@@ -205,8 +213,18 @@ export const App: React.FC = () => {
   }, []);
 
   const scheduleStreamFlush = useCallback(
-    (sessionId: string, messageId: string, content: string) => {
-      streamPendingRef.current = { sessionId, messageId, content };
+    (sessionId: string, messageId: string, patch: { content?: string; thinking?: string }) => {
+      const prevPending =
+        streamPendingRef.current &&
+        streamPendingRef.current.sessionId === sessionId &&
+        streamPendingRef.current.messageId === messageId
+          ? streamPendingRef.current
+          : { sessionId, messageId };
+      streamPendingRef.current = {
+        ...prevPending,
+        ...(patch.content !== undefined ? { content: patch.content } : {}),
+        ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {})
+      };
       if (streamFlushTimerRef.current === null) {
         streamFlushTimerRef.current = window.setTimeout(() => {
           streamFlushTimerRef.current = null;
@@ -236,8 +254,12 @@ export const App: React.FC = () => {
       setResolvedModel(settings.model);
       return;
     }
-    if (stats.installedModels.length > 0 && stats.hardware) {
-      const smartPick = selectBestModelForTier(stats.installedModels, {
+    const inventory =
+      stats.installedModelDetails.length > 0
+        ? stats.installedModelDetails
+        : stats.installedModels;
+    if (inventory.length > 0) {
+      const smartPick = selectBestModelForTier(inventory, {
         hardware: stats.hardware,
         preferCoding: false,
         preferredDefault: settings.generalModel,
@@ -249,7 +271,13 @@ export const App: React.FC = () => {
       }
     }
     setResolvedModel(settings.generalModel);
-  }, [settings.model, settings.generalModel, stats.installedModels, stats.hardware]);
+  }, [
+    settings.model,
+    settings.generalModel,
+    stats.installedModels,
+    stats.installedModelDetails,
+    stats.hardware
+  ]);
 
   useEffect(() => {
     localStorage.setItem('jarvis_memory_v3', JSON.stringify(memory));
@@ -341,10 +369,12 @@ export const App: React.FC = () => {
 
   const abortActiveStream = useCallback(() => {
     const target = activeStreamTargetRef.current;
-    const pendingContent =
+    const pending =
       streamPendingRef.current && target && streamPendingRef.current.messageId === target.messageId
-        ? streamPendingRef.current.content
+        ? streamPendingRef.current
         : null;
+    const pendingContent = pending?.content ?? null;
+    const pendingThinking = pending?.thinking ?? null;
 
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -363,9 +393,11 @@ export const App: React.FC = () => {
                 messages: s.messages.map((m) => {
                   if (m.id !== target.messageId) return m;
                   const preserved = pendingContent !== null ? pendingContent : m.content;
+                  const preservedThinking = pendingThinking !== null ? pendingThinking : m.thinking;
                   return {
                     ...m,
                     content: preserved.trim() ? preserved : 'Generation stopped.',
+                    ...(preservedThinking ? { thinking: preservedThinking } : {}),
                     isError: false,
                     stoppedByUser: true
                   };
@@ -516,16 +548,19 @@ export const App: React.FC = () => {
   const executePromptOnSession = async (
     targetSessionId: string,
     text: string,
-    priorMessages: ChatMessage[]
+    priorMessages: ChatMessage[],
+    attachedImages?: string[]
   ) => {
     const nowIso = new Date().toISOString();
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const hasImages = Array.isArray(attachedImages) && attachedImages.length > 0;
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content: text,
-      timestamp
+      timestamp,
+      ...(hasImages ? { hasImage: true } : {})
     };
 
     const withUserMessages = [...priorMessages, userMsg];
@@ -552,61 +587,76 @@ export const App: React.FC = () => {
       })
     );
 
-    const cmdResult = handleCommand(
-      text,
-      memory,
-      (newMem) => setMemory(newMem),
-      pendingConfirmation,
-      setPendingConfirmation,
-      stats
-    );
-
-    if (cmdResult.handled) {
-      sfx.playCommandConfirm();
-      if (cmdResult.type === 'clear') {
-        handleClearScreen();
-        return;
-      }
-      if (cmdResult.type === 'export') {
-        handleExportChat();
-        return;
-      }
-
-      const assistMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assist',
-        content: cmdResult.text,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        model: 'command',
-        provider: 'command'
-      };
-
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === targetSessionId
-            ? { ...s, updatedAt: new Date().toISOString(), messages: [...s.messages, assistMsg] }
-            : s
-        )
+    if (!hasImages) {
+      const cmdResult = handleCommand(
+        text,
+        memory,
+        (newMem) => setMemory(newMem),
+        pendingConfirmation,
+        setPendingConfirmation,
+        stats
       );
 
-      if (settings.voiceEnabled && cmdResult.speakText) {
-        SpeechService.speak(cmdResult.speakText, {
-          voiceName: settings.preferredVoice,
-          rate: settings.voiceRate,
-          pitch: settings.voicePitch
-        });
+      if (cmdResult.handled) {
+        sfx.playCommandConfirm();
+        if (cmdResult.type === 'clear') {
+          handleClearScreen();
+          return;
+        }
+        if (cmdResult.type === 'export') {
+          handleExportChat();
+          return;
+        }
+
+        const assistMsg: ChatMessage = {
+          id: `a-${Date.now()}`,
+          role: 'assist',
+          content: cmdResult.text,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          model: 'command',
+          provider: 'command'
+        };
+
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetSessionId
+              ? { ...s, updatedAt: new Date().toISOString(), messages: [...s.messages, assistMsg] }
+              : s
+          )
+        );
+
+        if (settings.voiceEnabled && cmdResult.speakText) {
+          SpeechService.speak(cmdResult.speakText, {
+            voiceName: settings.preferredVoice,
+            rate: settings.voiceRate,
+            pitch: settings.voicePitch
+          });
+        }
+        return;
       }
-      return;
     }
 
+    const inventory =
+      stats.installedModelDetails.length > 0
+        ? stats.installedModelDetails
+        : stats.installedModels;
     const resolved = routerRef.current.resolve(
       text,
       settings.model,
       settings,
-      stats.installedModels,
-      stats.hardware
+      inventory,
+      stats.hardware,
+      { hasImage: hasImages }
     );
     setResolvedModel(resolved);
+
+    const resolvedDetail = stats.installedModelDetails.find(
+      (m) => m.name.toLowerCase() === resolved.toLowerCase()
+    );
+    const modelSupportsThinking = resolvedDetail
+      ? resolvedDetail.supportsThinking
+      : supportsThinkingModel(resolved);
+    const shouldThink = Boolean(settings.thinkEnabled) && modelSupportsThinking && !hasImages;
 
     const assistMsgId = `a-${Date.now()}`;
     const initialAssistMsg: ChatMessage = {
@@ -636,6 +686,7 @@ export const App: React.FC = () => {
 
     try {
       let finalContent = '';
+      let finalThinking = '';
       let hadError = false;
 
       const stream = streamJarvisResponse(
@@ -644,7 +695,8 @@ export const App: React.FC = () => {
         memory,
         priorMessages,
         settings,
-        controller.signal
+        controller.signal,
+        { thinkEnabled: shouldThink, images: attachedImages }
       );
 
       for await (const evt of stream) {
@@ -685,9 +737,12 @@ export const App: React.FC = () => {
                 : s
             )
           );
+        } else if (evt.type === 'thinking') {
+          finalThinking = evt.content;
+          scheduleStreamFlush(targetSessionId, assistMsgId, { thinking: evt.content });
         } else if (evt.type === 'text') {
           finalContent = evt.content;
-          scheduleStreamFlush(targetSessionId, assistMsgId, evt.content);
+          scheduleStreamFlush(targetSessionId, assistMsgId, { content: evt.content });
         } else if (evt.type === 'stats') {
           flushStreamBuffer();
           setStats((prev) => ({
@@ -708,6 +763,7 @@ export const App: React.FC = () => {
                         ? {
                             ...m,
                             content: finalContent || m.content,
+                            ...(finalThinking ? { thinking: finalThinking } : {}),
                             model: evt.model,
                             provider: evt.provider,
                             ttftMs: evt.ttftMs,
@@ -772,9 +828,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendMessage = async (text: string) => {
-    if (!text.trim() || isStreaming) return;
-    await executePromptOnSession(activeSession.id, text, activeSession.messages);
+  const handleSendMessage = async (text: string, attachedImages?: string[]) => {
+    if ((!text.trim() && (!attachedImages || attachedImages.length === 0)) || isStreaming) return;
+    await executePromptOnSession(
+      activeSession.id,
+      text.trim() || 'Describe this image concisely.',
+      activeSession.messages,
+      attachedImages
+    );
   };
 
   const handleContinueMessage = async (messageId: string) => {

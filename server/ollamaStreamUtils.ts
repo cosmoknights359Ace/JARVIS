@@ -3,19 +3,22 @@
  * Copyright (c) 2026 cosmoknight — J.A.R.V.I.S Ollama NDJSON Stream Parser
  *
  * Stateful chunk parser for Ollama `/api/chat` streaming responses.
- * Prevents dropped tokens on TCP packet splits, detects `done: true` cleanly,
- * and surfaces Ollama server errors instead of hanging forever.
+ * Prevents dropped tokens on TCP packet splits, forwards `message.thinking`
+ * and `message.content`, detects `done: true` cleanly, and surfaces Ollama
+ * server errors instead of hanging forever.
  */
 
 import {
   HardwareProfile,
-  parseModelParamsB,
+  ModelDescriptor,
+  resolveModelParamsB,
   resolveTierNumCtx,
   selectBestModelForTier
 } from '../src/utils/hardwareTier.ts';
 
 export interface OllamaNdjsonChunk {
   text?: string;
+  thinking?: string;
   done?: boolean;
   doneReason?: string;
   error?: string;
@@ -39,6 +42,10 @@ export function consumeOllamaNdjson(
         events.push({ error: parsed.error.trim() });
         continue;
       }
+      const thinking =
+        typeof parsed?.message?.thinking === 'string' && parsed.message.thinking.length > 0
+          ? parsed.message.thinking
+          : undefined;
       const text =
         typeof parsed?.message?.content === 'string' ? parsed.message.content : undefined;
       const done = Boolean(parsed?.done);
@@ -46,8 +53,11 @@ export function consumeOllamaNdjson(
         typeof parsed?.done_reason === 'string' && parsed.done_reason.trim()
           ? parsed.done_reason.trim()
           : undefined;
-      if (text || done || doneReason) {
+      if (text || thinking || done || doneReason) {
         const chunk: OllamaNdjsonChunk = { text, done };
+        if (thinking !== undefined) {
+          chunk.thinking = thinking;
+        }
         if (doneReason) {
           chunk.doneReason = doneReason;
         }
@@ -62,10 +72,10 @@ export function consumeOllamaNdjson(
 }
 
 /**
- * Detects 7B, 8B, or larger local models from an Ollama tag name.
+ * Detects 7B, 8B, or larger local models from metadata or an Ollama tag name.
  */
-export function isHeavyOllamaModel(modelName: string): boolean {
-  const billions = parseModelParamsB(modelName);
+export function isHeavyOllamaModel(model: ModelDescriptor): boolean {
+  const billions = resolveModelParamsB(model);
   return billions !== null && billions >= 7;
 }
 
@@ -75,17 +85,17 @@ export function isHeavyOllamaModel(modelName: string): boolean {
  * - Preserves existing 2-arg/3-arg behavior for studio engines (Xslide).
  */
 export function resolveOllamaNumCtx(
-  modelName: string,
+  model: ModelDescriptor,
   defaultCtx = 4096,
   heavyCap = 2048,
   hardware?: HardwareProfile | null
 ): number {
   const safeDefault = Number.isFinite(defaultCtx) && defaultCtx > 0 ? Math.round(defaultCtx) : 4096;
   if (hardware) {
-    return resolveTierNumCtx(modelName, hardware);
+    return resolveTierNumCtx(model, hardware);
   }
   const safeHeavyCap = Number.isFinite(heavyCap) && heavyCap > 0 ? Math.round(heavyCap) : 2048;
-  if (isHeavyOllamaModel(modelName)) {
+  if (isHeavyOllamaModel(model)) {
     return Math.min(safeDefault, safeHeavyCap);
   }
   return safeDefault;
@@ -99,10 +109,10 @@ export function resolveOllamaNumCtx(
  * - Tier 4 (>= 16 GB): 16384 for <= 14B, 8192 for 20B+
  */
 export function resolveChatOllamaNumCtx(
-  modelName: string,
+  model: ModelDescriptor,
   hardware?: HardwareProfile | null
 ): number {
-  return resolveTierNumCtx(modelName, hardware);
+  return resolveTierNumCtx(model, hardware);
 }
 
 /**
@@ -111,8 +121,8 @@ export function resolveChatOllamaNumCtx(
  * Never warms vision/embedding models or models exceeding the tier limit.
  */
 export function pickWarmUpModel(
-  installedModels: string[],
-  preferredDefault = 'qwen2.5:3b',
+  installedModels: ModelDescriptor[],
+  preferredDefault = 'qwen3.5:2b',
   hardware?: HardwareProfile | null
 ): string | null {
   return selectBestModelForTier(installedModels, {
@@ -122,4 +132,3 @@ export function pickWarmUpModel(
     allowUnfitFallback: false
   });
 }
-

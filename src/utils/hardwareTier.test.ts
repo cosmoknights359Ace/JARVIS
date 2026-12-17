@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import {
   buildHardwareProfile,
   classifyHardwareTier,
+  estimateParamsBFromSizeBytes,
   formatHardwareReadout,
   getModelFitBadge,
+  isEmbeddingOrNonChatModel,
   parseModelParamsB,
+  parseParameterSizeString,
+  resolveModelParamsB,
   resolveTierNumCtx,
-  selectBestModelForTier
+  selectBestModelForTier,
+  supportsThinkingModel,
+  supportsVisionModel
 } from './hardwareTier';
 
 test('parseModelParamsB parses integer, decimal, and MoE parameter counts', () => {
@@ -23,6 +29,62 @@ test('parseModelParamsB parses integer, decimal, and MoE parameter counts', () =
   assert.equal(parseModelParamsB('mixtral:8x7b'), 56);
   assert.equal(parseModelParamsB('vai-doc:latest'), null);
   assert.equal(parseModelParamsB('llama3.2-vision:latest'), null);
+});
+
+test('resolveModelParamsB reads details.parameter_size and sizeBytes before tag fallback for :latest models', () => {
+  const entryGpu = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
+
+  assert.equal(parseParameterSizeString('7.6B'), 7.6);
+  assert.equal(parseParameterSizeString('4.0B'), 4);
+  assert.equal(parseParameterSizeString('270M'), 0.27);
+
+  // qwen2.5-coder:latest with parameterSize 7.6B must NOT falsely badge as Optimal on 4 GB Entry GPU
+  const coderLatest = {
+    name: 'qwen2.5-coder:latest',
+    parameterSize: '7.6B',
+    sizeBytes: 4_700_000_000
+  };
+  assert.equal(resolveModelParamsB(coderLatest), 7.6);
+  assert.equal(getModelFitBadge(coderLatest, entryGpu), 'Heavy');
+  assert.equal(resolveTierNumCtx(coderLatest, entryGpu), 3072);
+
+  // llama3.2-vision:latest (11B) must badge as Heavy on Entry GPU
+  const visionLatest = {
+    name: 'llama3.2-vision:latest',
+    parameterSize: '11B',
+    sizeBytes: 7_900_000_000
+  };
+  assert.equal(resolveModelParamsB(visionLatest), 11);
+  assert.equal(getModelFitBadge(visionLatest, entryGpu), 'Heavy');
+
+  // When parameterSize is missing, weight sizeBytes estimates parameter size accurately
+  const sizeOnly = {
+    name: 'custom-model:latest',
+    sizeBytes: 5.2 * 1024 ** 3
+  };
+  const estimated = estimateParamsBFromSizeBytes(sizeOnly.sizeBytes);
+  assert.ok(estimated !== null && estimated >= 7.5 && estimated <= 8.5);
+  assert.equal(getModelFitBadge(sizeOnly, entryGpu), 'Heavy');
+});
+
+test('isEmbeddingOrNonChatModel, supportsThinkingModel, and supportsVisionModel classify capabilities', () => {
+  assert.equal(isEmbeddingOrNonChatModel('nomic-embed-text:latest'), true);
+  assert.equal(isEmbeddingOrNonChatModel('mxbai-embed-large:latest'), true);
+  assert.equal(isEmbeddingOrNonChatModel('bge-m3:latest'), true);
+  assert.equal(isEmbeddingOrNonChatModel('custom-embedder:latest', ['embedding']), true);
+  assert.equal(isEmbeddingOrNonChatModel('qwen3.5:2b', ['completion', 'vision', 'thinking']), false);
+
+  assert.equal(supportsThinkingModel('qwen3.5:2b'), true);
+  assert.equal(supportsThinkingModel('qwen3:4b'), true);
+  assert.equal(supportsThinkingModel('deepseek-r1:8b'), true);
+  assert.equal(supportsThinkingModel('qwen2.5-coder:3b'), false);
+  assert.equal(supportsThinkingModel('custom-think:latest', ['completion', 'thinking']), true);
+
+  assert.equal(supportsVisionModel('qwen3.5:2b'), true);
+  assert.equal(supportsVisionModel('qwen3.5:4b'), true);
+  assert.equal(supportsVisionModel('qwen3-vl:4b'), true);
+  assert.equal(supportsVisionModel('qwen3:4b'), false);
+  assert.equal(supportsVisionModel('custom-vl:latest', ['completion', 'vision']), true);
 });
 
 test('classifyHardwareTier maps VRAM thresholds across all 4 tiers', () => {
@@ -110,8 +172,8 @@ test('getModelFitBadge dynamically classifies Optimal, Heavy, and Too Heavy per 
   assert.equal(getModelFitBadge('qwen2.5:14b', tier1), 'Too Heavy');
 
   // Tier 2 (4-8 GB): <= 4B Optimal, 7B-8B Heavy, 13B+ Too Heavy
-  assert.equal(getModelFitBadge('qwen2.5:3b', tier2), 'Optimal');
-  assert.equal(getModelFitBadge('gemma3:4b', tier2), 'Optimal');
+  assert.equal(getModelFitBadge('qwen3.5:2b', tier2), 'Optimal');
+  assert.equal(getModelFitBadge('qwen3:4b', tier2), 'Optimal');
   assert.equal(getModelFitBadge('qwen2.5-coder:7b', tier2), 'Heavy');
   assert.equal(getModelFitBadge('llama3.1:8b', tier2), 'Heavy');
   assert.equal(getModelFitBadge('llama2:13b', tier2), 'Too Heavy');
@@ -128,7 +190,71 @@ test('getModelFitBadge dynamically classifies Optimal, Heavy, and Too Heavy per 
   assert.equal(getModelFitBadge('qwen2.5:32b', tier4), 'Optimal');
 });
 
-test('selectBestModelForTier prefers highest-capability installed model fitting recommendedMaxParamsB', () => {
+test('selectBestModelForTier applies Qwen 3 / 3.5 General, Coding, Vision, and Xslide routes', () => {
+  const qwenModels = [
+    'nomic-embed-text:latest',
+    'qwen3.5:2b',
+    'qwen3:4b',
+    'qwen3.5:4b',
+    'qwen3.5:9b',
+    'qwen2.5:3b',
+    'qwen2.5-coder:3b',
+    'qwen2.5-coder:7b',
+    'qwen2.5-coder:14b'
+  ];
+
+  const entryGpu = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
+  const midGpu = buildHardwareProfile('NVIDIA GeForce RTX 4060', 12, 32);
+  const highGpu = buildHardwareProfile('NVIDIA GeForce RTX 4090', 24, 64);
+
+  // General routes
+  assert.equal(selectBestModelForTier(qwenModels, { hardware: entryGpu }), 'qwen3.5:2b');
+  assert.equal(selectBestModelForTier(qwenModels, { hardware: midGpu }), 'qwen3.5:9b');
+
+  // Coding routes
+  assert.equal(
+    selectBestModelForTier(qwenModels, { hardware: entryGpu, preferCoding: true }),
+    'qwen2.5-coder:3b'
+  );
+  assert.equal(
+    selectBestModelForTier(
+      ['qwen3.5:2b', 'qwen2.5-coder:7b'],
+      { hardware: entryGpu, preferCoding: true }
+    ),
+    'qwen2.5-coder:7b'
+  );
+  assert.equal(
+    selectBestModelForTier(qwenModels, { hardware: highGpu, preferCoding: true }),
+    'qwen2.5-coder:14b'
+  );
+
+  // Vision / image attachment routes to native Qwen 3.5 vision models
+  assert.equal(
+    selectBestModelForTier(qwenModels, { hardware: entryGpu, preferVision: true }),
+    'qwen3.5:2b'
+  );
+  assert.equal(
+    selectBestModelForTier(qwenModels, { hardware: midGpu, preferVision: true }),
+    'qwen3.5:9b'
+  );
+
+  // Xslide route prefers qwen3:4b / qwen3.5:4b / qwen3.5:2b
+  assert.equal(
+    selectBestModelForTier(qwenModels, { hardware: entryGpu, preferSlides: true }),
+    'qwen3:4b'
+  );
+
+  // Non-chat embeddings are never returned
+  assert.equal(
+    selectBestModelForTier(['nomic-embed-text:latest', 'bge-m3:latest'], {
+      hardware: entryGpu,
+      allowUnfitFallback: true
+    }),
+    null
+  );
+});
+
+test('selectBestModelForTier falls back to highest-capability legacy model fitting VRAM', () => {
   const models = [
     'qwen2.5:1.5b',
     'qwen2.5:3b',

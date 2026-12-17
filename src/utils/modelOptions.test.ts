@@ -3,42 +3,55 @@ import assert from 'node:assert/strict';
 import {
   buildStudioModelOptions,
   DEFAULT_STUDIO_MODEL,
+  filterChatModels,
   isHeavyModelName,
   formatModelOptionLabel
 } from './modelOptions';
 import { buildHardwareProfile } from './hardwareTier';
 
-test('buildStudioModelOptions prioritizes activeModel and vai-doc:latest without duplicates', () => {
+test('buildStudioModelOptions prioritizes activeModel, includes auto, and filters embeddings', () => {
   const opts = buildStudioModelOptions({
     activeModel: 'vai-doc:latest',
-    installedModels: ['qwen2.5:3b', 'vai-doc:latest', 'llama3.2:3b'],
-    generalModel: 'qwen2.5:3b',
-    codingModel: 'qwen2.5-coder:7b'
+    installedModels: ['qwen3.5:2b', 'vai-doc:latest', 'nomic-embed-text:latest', 'qwen3:4b'],
+    generalModel: 'qwen3.5:2b',
+    codingModel: 'qwen2.5-coder:3b'
   });
 
-  assert.deepEqual(opts, [
-    'vai-doc:latest',
-    'qwen2.5:3b',
-    'llama3.2:3b',
-    'qwen2.5-coder:7b'
-  ]);
+  assert.equal(opts[0], 'vai-doc:latest');
+  assert.ok(opts.includes('auto'));
+  assert.ok(opts.includes('qwen3.5:2b'));
+  assert.ok(opts.includes('qwen3:4b'));
+  assert.equal(opts.includes('nomic-embed-text:latest'), false);
 });
 
-test('buildStudioModelOptions preserves custom active model even when Ollama is offline', () => {
+test('buildStudioModelOptions defaults to auto and omits missing vai-doc when offline', () => {
   const opts = buildStudioModelOptions({
-    activeModel: 'vai-doc:q4_k_m',
+    activeModel: 'vai-doc:latest',
     installedModels: [],
-    generalModel: 'qwen2.5:3b',
-    codingModel: 'qwen2.5-coder:7b'
+    generalModel: 'qwen3.5:2b',
+    codingModel: 'qwen2.5-coder:3b'
   });
 
-  assert.equal(opts[0], 'vai-doc:q4_k_m');
-  assert.equal(opts[1], DEFAULT_STUDIO_MODEL);
-  assert.ok(opts.includes('qwen2.5:3b'));
-  assert.ok(opts.includes('qwen2.5-coder:7b'));
+  assert.equal(opts[0], DEFAULT_STUDIO_MODEL);
+  assert.equal(opts.includes('vai-doc:latest'), false);
+  assert.ok(opts.includes('qwen3.5:2b'));
+  assert.ok(opts.includes('qwen2.5-coder:3b'));
 });
 
-test('formatModelOptionLabel dynamically tags Optimal, Heavy, and Too Heavy per hardware tier', () => {
+test('filterChatModels excludes embedding models by name and capabilities', () => {
+  const filtered = filterChatModels(
+    ['qwen3.5:2b', 'nomic-embed-text:latest', 'bge-m3:latest', 'custom-model:latest'],
+    [
+      { name: 'qwen3.5:2b', isChat: true, capabilities: ['completion', 'vision', 'thinking'] },
+      { name: 'nomic-embed-text:latest', isChat: false, capabilities: ['embedding'] },
+      { name: 'bge-m3:latest', isChat: false, capabilities: ['embedding'] },
+      { name: 'custom-model:latest', isChat: false, capabilities: ['embedding'] }
+    ]
+  );
+  assert.deepEqual(filtered, ['qwen3.5:2b']);
+});
+
+test('formatModelOptionLabel dynamically tags Optimal, Heavy, and Too Heavy including :latest metadata', () => {
   const tier1 = buildHardwareProfile('Integrated / CPU', 0, 16);
   const tier2 = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
   const tier3 = buildHardwareProfile('NVIDIA GeForce RTX 4060', 8, 32);
@@ -49,12 +62,20 @@ test('formatModelOptionLabel dynamically tags Optimal, Heavy, and Too Heavy per 
   assert.equal(formatModelOptionLabel('qwen2.5-coder:7b', undefined, tier1), 'qwen2.5-coder:7b (Too Heavy)');
   assert.equal(isHeavyModelName('qwen2.5-coder:7b', tier1), true);
 
-  // Tier 2: Entry GPU (4 GB)
-  assert.equal(formatModelOptionLabel('qwen2.5:3b', undefined, tier2), 'qwen2.5:3b (Optimal)');
-  assert.equal(formatModelOptionLabel('qwen2.5-coder:7b', undefined, tier2), 'qwen2.5-coder:7b (Heavy)');
+  // Tier 2: Entry GPU (4 GB) with :latest metadata override
+  const details = [
+    { name: 'qwen2.5-coder:latest', parameterSize: '7.6B', sizeBytes: 4_700_000_000 },
+    { name: 'qwen3.5:2b', parameterSize: '2.0B', sizeBytes: 2_700_000_000 }
+  ];
+  assert.equal(
+    formatModelOptionLabel('qwen2.5-coder:latest', undefined, tier2, details),
+    'qwen2.5-coder:latest (Heavy)'
+  );
+  assert.equal(
+    formatModelOptionLabel('auto', 'qwen3.5:2b', tier2, details),
+    'auto (qwen3.5:2b · Optimal)'
+  );
   assert.equal(formatModelOptionLabel('qwen2.5:14b', undefined, tier2), 'qwen2.5:14b (Too Heavy)');
-  assert.equal(formatModelOptionLabel('auto', 'qwen2.5:3b', tier2), 'auto (qwen2.5:3b · Optimal)');
-  assert.equal(formatModelOptionLabel('auto', 'qwen2.5-coder:7b', tier2), 'auto (qwen2.5-coder:7b · Heavy)');
 
   // Tier 3: Mid-Range GPU (8 GB) — 7B and 14B are Optimal, 20B+ is Heavy
   assert.equal(formatModelOptionLabel('qwen2.5-coder:7b', undefined, tier3), 'qwen2.5-coder:7b (Optimal)');

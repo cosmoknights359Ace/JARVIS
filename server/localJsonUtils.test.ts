@@ -26,6 +26,12 @@ test('extractJsonPayload strips markdown code fences and surrounding prose', () 
   assert.deepEqual(extractJsonPayload(wrapped), {
     answers: [{ id: 's1', answer: 'Use {braces} safely' }]
   });
+
+  const withThink = '<think>planning schema fields</think>\n{"title":"Slides","slides":[]}';
+  assert.deepEqual(extractJsonPayload(withThink), {
+    title: 'Slides',
+    slides: []
+  });
 });
 
 test('extractJsonPayload returns null for empty or invalid JSON', () => {
@@ -55,26 +61,30 @@ test('isMissingFieldAnswer catches vai-doc "I don\'t know." and [NEEDS INPUT] wi
   assert.equal(isMissingFieldAnswer('J.A.R.V.I.S'), false);
 });
 
-test('resolveAvailableOllamaModel prefers installed vai-doc tag and falls back gracefully', () => {
+test('resolveAvailableOllamaModel routes Xslide & auto through Qwen 3/3.5 and excludes embeddings', () => {
   assert.equal(
-    resolveAvailableOllamaModel('vai-doc:latest', ['qwen2.5:3b', 'vai-doc:latest']),
+    resolveAvailableOllamaModel('vai-doc:latest', ['qwen3.5:2b', 'vai-doc:latest']),
     'vai-doc:latest'
   );
   assert.equal(
-    resolveAvailableOllamaModel('vai-doc', ['qwen2.5:3b', 'vai-doc:latest']),
-    'vai-doc:latest'
+    resolveAvailableOllamaModel('auto', ['nomic-embed-text:latest', 'qwen3.5:2b', 'qwen3:4b'], 'qwen3:4b', undefined, {
+      preferSlides: true
+    }),
+    'qwen3:4b'
   );
   assert.equal(
-    resolveAvailableOllamaModel('vai-doc:latest', ['qwen2.5:3b', 'qwen2.5-coder:7b'], 'qwen2.5:3b'),
-    'qwen2.5:3b'
+    resolveAvailableOllamaModel('vai-doc:latest', ['qwen3.5:2b', 'qwen2.5-coder:7b'], 'qwen3:4b', undefined, {
+      preferSlides: true
+    }),
+    'qwen3.5:2b'
   );
   assert.equal(
     resolveAvailableOllamaModel(
       'qwen2.5:3b',
-      ['llama3.2-vision:latest', 'qwen2.5-coder:3b', 'qwen2.5-coder:7b'],
-      'qwen2.5:3b'
+      ['llama3.2-vision:latest', 'nomic-embed-text:latest', 'qwen2.5-coder:3b', 'qwen2.5-coder:7b'],
+      'qwen3.5:2b'
     ),
     'qwen2.5-coder:3b'
   );
-  assert.equal(resolveAvailableOllamaModel(DEFAULT_STUDIO_MODEL, []), 'vai-doc:latest');
+  assert.equal(resolveAvailableOllamaModel(DEFAULT_STUDIO_MODEL, [], 'qwen3:4b'), 'qwen3:4b');
 });

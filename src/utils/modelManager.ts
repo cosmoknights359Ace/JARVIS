@@ -12,6 +12,8 @@ export interface RecommendedModelSpec {
   title: string;
   approxSize: string;
   role: 'General' | 'Coding' | 'Reasoning';
+  supportsVision?: boolean;
+  supportsThinking?: boolean;
   summary: string;
 }
 
@@ -36,39 +38,53 @@ export const MANAGE_MODELS_SELECT_VALUE = '__manage_models__';
 
 export const RECOMMENDED_OLLAMA_MODELS: RecommendedModelSpec[] = [
   {
-    tag: 'qwen2.5:3b',
-    title: 'Qwen 2.5 3B',
-    approxSize: '1.9 GB',
+    tag: 'qwen3.5:2b',
+    title: 'Qwen 3.5 2B',
+    approxSize: '2.7 GB',
     role: 'General',
-    summary: 'Fast, low-VRAM daily assistant for chat, summaries, and quick answers.'
+    supportsVision: true,
+    supportsThinking: true,
+    summary: 'Fast Daily + Native Vision — compact multimodal model for 4 GB VRAM GPUs.'
+  },
+  {
+    tag: 'qwen3:4b',
+    title: 'Qwen 3 4B',
+    approxSize: '2.5 GB',
+    role: 'General',
+    supportsThinking: true,
+    summary: 'Strongest 100% GPU Chat — crisp reasoning, JSON accuracy, and fast local speed.'
+  },
+  {
+    tag: 'qwen3.5:4b',
+    title: 'Qwen 3.5 4B',
+    approxSize: '3.4 GB',
+    role: 'General',
+    supportsVision: true,
+    supportsThinking: true,
+    summary: 'Smart All-Rounder + Vision — balanced daily chat, synthesis, and image understanding.'
   },
   {
     tag: 'qwen2.5-coder:3b',
     title: 'Qwen 2.5 Coder 3B',
     approxSize: '1.9 GB',
     role: 'Coding',
-    summary: 'Lightweight code generation, refactoring, and debugging for entry GPUs.'
+    summary: 'Fast Local Coding — lightweight code generation, refactoring, and debugging.'
   },
   {
     tag: 'qwen2.5-coder:7b',
     title: 'Qwen 2.5 Coder 7B',
     approxSize: '4.7 GB',
     role: 'Coding',
-    summary: 'High-accuracy multi-language coding, architecture, and bug analysis.'
+    summary: 'Heavy Coding & Architecture — multi-language software engineering and bug analysis.'
   },
   {
-    tag: 'llama3.2:3b',
-    title: 'Llama 3.2 3B',
-    approxSize: '2.0 GB',
-    role: 'General',
-    summary: 'Balanced instruction-following assistant from Meta with crisp prose.'
-  },
-  {
-    tag: 'qwen2.5:14b',
-    title: 'Qwen 2.5 14B',
-    approxSize: '9.0 GB',
+    tag: 'qwen3.5:9b',
+    title: 'Qwen 3.5 9B',
+    approxSize: '6.6 GB',
     role: 'Reasoning',
-    summary: 'Deep technical reasoning and long-form analysis for 8 GB+ VRAM systems.'
+    supportsVision: true,
+    supportsThinking: true,
+    summary: 'Mid/High GPU Reasoning + Vision — deep analysis and multimodal intelligence for 8 GB+ VRAM.'
   }
 ];
 

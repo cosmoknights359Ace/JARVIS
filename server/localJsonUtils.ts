@@ -2,22 +2,31 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 cosmoknight — J.A.R.V.I.S Local Model & JSON Utilities
  *
- * Pure, testable helpers for local Ollama / fine-tuned GGUF models (e.g. vai-doc:latest):
- * - Resilient JSON extraction (handles markdown code fences or stray wrapper text)
+ * Pure, testable helpers for local Ollama models:
+ * - Resilient JSON extraction (handles <think> blocks, markdown code fences, or stray wrapper text)
  * - Missing-fact detection (maps "I don't know." / "[NEEDS INPUT]" cleanly)
- * - Installed-model tag resolution with graceful local fallback
+ * - Installed-model tag resolution with Qwen 3 / 3.5 tier-aware local fallback
  */
 
-export const DEFAULT_STUDIO_MODEL = 'vai-doc:latest';
+import {
+  HardwareProfile,
+  isEmbeddingOrNonChatModel,
+  ModelDescriptor,
+  selectBestModelForTier
+} from '../src/utils/hardwareTier.ts';
+import { stripThinkTags } from '../src/utils/thinkTagParser.ts';
+
+export const DEFAULT_STUDIO_MODEL = 'auto';
 export const DEFAULT_STUDIO_NUM_CTX = 8192;
 
 /**
  * Extracts and parses the primary JSON object or array from a local LLM response.
- * Handles raw JSON, ```json fenced blocks, or JSON surrounded by minor prose.
+ * Strips inline `<think>...</think>` blocks, handles raw JSON, ```json fenced blocks,
+ * or JSON surrounded by minor prose.
  */
 export function extractJsonPayload(raw: string): any | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = stripThinkTags(raw).trim();
   if (!trimmed) return null;
 
   // 1. Direct parse fast-path
@@ -95,7 +104,7 @@ export function extractJsonPayload(raw: string): any | null {
 
 /**
  * Returns true when a model answer indicates missing/ungrounded information
- * (including "[NEEDS INPUT]" and vai-doc's tuned "I don't know." response).
+ * (including "[NEEDS INPUT]" and tuned "I don't know." response).
  */
 export function isMissingFieldAnswer(answer: string): boolean {
   const normalized = String(answer || '')
@@ -120,49 +129,93 @@ export function isMissingFieldAnswer(answer: string): boolean {
   return exactMissingPatterns.some((re) => re.test(normalized));
 }
 
+function toName(d: ModelDescriptor): string {
+  return typeof d === 'string' ? d.trim() : (d?.name || '').trim();
+}
+
 /**
  * Resolves the requested Ollama model against the server's installed model list.
- * - Prefers exact match or implicit `:latest` match for `preferredModel`.
- * - If `installedModels` is non-empty and `preferredModel` isn't installed yet,
- *   falls back to `fallbackModel` (if installed) so local Ollama still works smoothly.
+ * - Excludes embedding/non-chat models automatically.
+ * - When `preferredModel` is `'auto'` (or empty), routes to the best Qwen 3/3.5
+ *   or compatible installed general chat model.
+ * - Prefers exact match or implicit `:latest` match for explicit tags, falling back
+ *   to `fallbackModel` or tier-matched chat models when absent.
  */
 export function resolveAvailableOllamaModel(
   preferredModel: string,
-  installedModels: string[],
-  fallbackModel = 'qwen2.5:3b'
+  installedModels: ModelDescriptor[],
+  fallbackModel = 'qwen3.5:2b',
+  hardware?: HardwareProfile | null,
+  options?: { preferSlides?: boolean }
 ): string {
   const requested = (preferredModel || DEFAULT_STUDIO_MODEL).trim();
   if (!Array.isArray(installedModels) || installedModels.length === 0) {
-    return requested;
+    return requested === 'auto' ? fallbackModel : requested;
+  }
+
+  const chatDescriptors = installedModels.filter((item) => {
+    const name = toName(item);
+    if (!name) return false;
+    if (typeof item !== 'string' && item.isChat === false) return false;
+    const caps = typeof item !== 'string' ? item.capabilities : undefined;
+    return !isEmbeddingOrNonChatModel(name, caps);
+  });
+
+  const installedNames = chatDescriptors.map(toName);
+  if (installedNames.length === 0) {
+    return requested === 'auto' ? fallbackModel : requested;
   }
 
   const findMatch = (target: string): string | null => {
     const clean = target.trim();
-    if (!clean) return null;
-    const exact = installedModels.find((m) => m === clean);
+    if (!clean || clean.toLowerCase() === 'auto') return null;
+    const exact = installedNames.find((m) => m === clean);
     if (exact) return exact;
 
     const lower = clean.toLowerCase();
-    const ciExact = installedModels.find((m) => m.toLowerCase() === lower);
+    const ciExact = installedNames.find((m) => m.toLowerCase() === lower);
     if (ciExact) return ciExact;
 
     const base = lower.endsWith(':latest') ? lower.slice(0, -7) : lower;
     const withLatest = `${base}:latest`;
-    const tagMatch = installedModels.find((m) => {
+    const tagMatch = installedNames.find((m) => {
       const ml = m.toLowerCase();
       return ml === base || ml === withLatest;
     });
     return tagMatch || null;
   };
 
+  if (requested.toLowerCase() === 'auto') {
+    const autoPick = selectBestModelForTier(chatDescriptors, {
+      hardware,
+      preferSlides: options?.preferSlides,
+      preferredDefault: fallbackModel,
+      allowUnfitFallback: true
+    });
+    if (autoPick) return autoPick;
+  }
+
   const direct = findMatch(requested);
   if (direct) return direct;
+
+  if (options?.preferSlides) {
+    const slidePick = selectBestModelForTier(chatDescriptors, {
+      hardware,
+      preferSlides: true,
+      preferredDefault: fallbackModel,
+      allowUnfitFallback: true
+    });
+    if (slidePick) return slidePick;
+  }
 
   const fallback = findMatch(fallbackModel);
   if (fallback) return fallback;
 
-  const installedChatModel = installedModels.find(
-    (m) => !/(embed|vision|llava|moondream|bakllava)/i.test(m)
-  );
-  return installedChatModel || installedModels[0] || requested;
+  const tierPick = selectBestModelForTier(chatDescriptors, {
+    hardware,
+    preferSlides: options?.preferSlides,
+    preferredDefault: fallbackModel,
+    allowUnfitFallback: true
+  });
+  return tierPick || installedNames[0] || requested;
 }

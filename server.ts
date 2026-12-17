@@ -21,14 +21,27 @@ import {
   getCachedHardwareProfile
 } from './server/hardwareProbe.ts';
 import {
+  HardwareProfile,
   formatHardwareReadout,
-  selectBestModelForTier
+  getModelFitBadge,
+  isEmbeddingOrNonChatModel,
+  resolveModelParamsB,
+  selectBestModelForTier,
+  supportsThinkingModel,
+  supportsVisionModel
 } from './src/utils/hardwareTier.ts';
+import {
+  createThinkStreamState,
+  flushInlineThinkState,
+  splitInlineThinkChunk,
+  stripThinkTags
+} from './src/utils/thinkTagParser.ts';
 import {
   isValidOllamaModelTag,
   consumeOllamaPullNdjson,
   resolveSafeOllamaHost
 } from './server/modelManagerUtils.ts';
+import type { ModelFitBadge } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,14 +107,79 @@ function getAiClient(): GoogleGenAI | null {
 
 interface OllamaInstalledModelDetail {
   name: string;
+  paramSizeB: number | null;
+  sizeBytes: number | null;
   size: number | null;
+  tierBadge: ModelFitBadge;
+  supportsThinking: boolean;
+  supportsVision: boolean;
+  isChat: boolean;
+  capabilities?: string[];
   modifiedAt?: string;
   parameterSize?: string;
   quantizationLevel?: string;
 }
 
+interface CachedShowMetadata {
+  capabilities?: string[];
+  parameterSize?: string;
+  quantizationLevel?: string;
+}
+
+const showMetadataCache = new Map<string, CachedShowMetadata>();
+
+async function fetchOllamaShowMetadata(
+  cleanHost: string,
+  name: string,
+  modifiedAt?: string
+): Promise<CachedShowMetadata | null> {
+  const cacheKey = `${cleanHost}|${name}|${modifiedAt || ''}`;
+  const cached = showMetadataCache.get(cacheKey);
+  if (cached) return cached;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 800);
+  try {
+    const res = await fetch(`${cleanHost}/api/show`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: name }),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data: any = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+
+    const entry: CachedShowMetadata = {
+      capabilities: Array.isArray(data.capabilities)
+        ? data.capabilities.map((c: any) => String(c).toLowerCase()).filter(Boolean)
+        : undefined,
+      parameterSize:
+        typeof data?.details?.parameter_size === 'string'
+          ? data.details.parameter_size
+          : undefined,
+      quantizationLevel:
+        typeof data?.details?.quantization_level === 'string'
+          ? data.details.quantization_level
+          : undefined
+    };
+
+    if (showMetadataCache.size > 200) {
+      const oldestKey = showMetadataCache.keys().next().value;
+      if (oldestKey) showMetadataCache.delete(oldestKey);
+    }
+    showMetadataCache.set(cacheKey, entry);
+    return entry;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 async function checkLocalOllamaServer(
-  host: string
+  host: string,
+  hardware?: HardwareProfile | null
 ): Promise<{
   reachable: boolean;
   models: string[];
@@ -124,20 +202,64 @@ async function checkLocalOllamaServer(
     if (!res.ok) return { reachable: false, models: [], modelDetails: [], latencyMs };
     const data: any = await res.json();
     const rawModels = Array.isArray(data?.models) ? data.models : [];
-    const modelDetails: OllamaInstalledModelDetail[] = rawModels
-      .filter((m: any) => typeof m?.name === 'string' && m.name.trim())
-      .map((m: any) => ({
-        name: String(m.name).trim(),
-        size: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null,
-        modifiedAt: typeof m.modified_at === 'string' ? m.modified_at : undefined,
-        parameterSize:
-          typeof m?.details?.parameter_size === 'string' ? m.details.parameter_size : undefined,
-        quantizationLevel:
-          typeof m?.details?.quantization_level === 'string'
-            ? m.details.quantization_level
-            : undefined
-      }));
-    const models = modelDetails.map((m) => m.name);
+    const validRaw = rawModels.filter((m: any) => typeof m?.name === 'string' && m.name.trim());
+    const effectiveHardware = hardware ?? getCachedHardwareProfile();
+
+    const modelDetails: OllamaInstalledModelDetail[] = await Promise.all(
+      validRaw.map(async (m: any) => {
+        const name = String(m.name).trim();
+        const sizeBytes = typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null;
+        const modifiedAt = typeof m.modified_at === 'string' ? m.modified_at : undefined;
+        let parameterSize =
+          typeof m?.details?.parameter_size === 'string' && m.details.parameter_size.trim()
+            ? m.details.parameter_size.trim()
+            : undefined;
+        let quantizationLevel =
+          typeof m?.details?.quantization_level === 'string' && m.details.quantization_level.trim()
+            ? m.details.quantization_level.trim()
+            : undefined;
+
+        const showMeta = await fetchOllamaShowMetadata(cleanHost, name, modifiedAt);
+        const capabilities = showMeta?.capabilities;
+        if (!parameterSize && showMeta?.parameterSize) {
+          parameterSize = showMeta.parameterSize;
+        }
+        if (!quantizationLevel && showMeta?.quantizationLevel) {
+          quantizationLevel = showMeta.quantizationLevel;
+        }
+
+        const paramSizeB = resolveModelParamsB({
+          name,
+          parameterSize,
+          sizeBytes
+        });
+        const isChat = !isEmbeddingOrNonChatModel(name, capabilities);
+        const supportsThinking = isChat && supportsThinkingModel(name, capabilities);
+        const supportsVision = isChat && supportsVisionModel(name, capabilities);
+        const tierBadge = getModelFitBadge(
+          { name, paramSizeB, parameterSize, sizeBytes },
+          effectiveHardware
+        );
+
+        return {
+          name,
+          paramSizeB,
+          sizeBytes,
+          size: sizeBytes,
+          tierBadge,
+          supportsThinking,
+          supportsVision,
+          isChat,
+          capabilities,
+          modifiedAt,
+          parameterSize,
+          quantizationLevel
+        };
+      })
+    );
+
+    // Exclude embedding-only / non-chat models from the chat dropdown & router list
+    const models = modelDetails.filter((m) => m.isChat).map((m) => m.name);
     return { reachable: true, models, modelDetails, latencyMs };
   } catch {
     clearTimeout(timeout);
@@ -168,18 +290,18 @@ let warmUpState: WarmUpState = {
 
 /**
  * Silent, non-blocking background warm-up for local Ollama on server startup.
- * Loads the default 3B model into memory (keep_alive: "30m", empty prompt) so
- * the user's first chat message avoids a ~25-30s cold-start delay, while
- * tracking live warm-up status for Engine Diagnostics and the chat footer.
+ * Loads the resolved default general model into memory (keep_alive: "30m", empty prompt)
+ * so the user's first chat message avoids a cold-start delay, while tracking live warm-up
+ * status for Engine Diagnostics and the chat footer.
  */
 async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434'): Promise<void> {
   if (warmUpState.status === 'warming') return;
 
-  const cleanHost = (host || 'http://127.0.0.1:11434')
-    .replace(/\/+$/, '')
-    .replace('localhost', '127.0.0.1');
+  const safeHost = resolveSafeOllamaHost(host);
+  const cleanHost = safeHost.ok ? safeHost.host : 'http://127.0.0.1:11434';
 
-  const status = await checkLocalOllamaServer(cleanHost);
+  const hardware = await initHardwareProfile();
+  const status = await checkLocalOllamaServer(cleanHost, hardware);
   if (!status.reachable) {
     warmUpState = {
       status: 'skipped',
@@ -190,8 +312,7 @@ async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0
     return;
   }
 
-  const hardware = await initHardwareProfile();
-  const targetModel = pickWarmUpModel(status.models, 'qwen2.5:3b', hardware);
+  const targetModel = pickWarmUpModel(status.modelDetails, undefined, hardware);
   if (!targetModel) {
     warmUpState = {
       status: 'ready',
@@ -201,6 +322,10 @@ async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0
     };
     return;
   }
+
+  const targetDescriptor =
+    status.modelDetails.find((m) => m.name.toLowerCase() === targetModel.toLowerCase()) ||
+    targetModel;
 
   const startedAt = Date.now();
   warmUpState = {
@@ -222,7 +347,7 @@ async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0
         stream: false,
         keep_alive: '30m',
         options: {
-          num_ctx: resolveChatOllamaNumCtx(targetModel, hardware)
+          num_ctx: resolveChatOllamaNumCtx(targetDescriptor, hardware)
         }
       }),
       signal: controller.signal
@@ -273,7 +398,8 @@ async function startServer() {
   app.get('/api/jarvis/health', async (req, res) => {
     const reqStart = Date.now();
     const host = typeof req.query.host === 'string' ? req.query.host : 'http://127.0.0.1:11434';
-    const ollamaStatus = await checkLocalOllamaServer(host);
+    const hardware = await initHardwareProfile();
+    const ollamaStatus = await checkLocalOllamaServer(host, hardware);
     if (ollamaStatus.reachable && (warmUpState.status === 'skipped' || warmUpState.status === 'idle')) {
       void warmUpLocalOllama(host);
     }
@@ -520,16 +646,23 @@ async function startServer() {
         history = [],
         systemInstruction,
         temperature = 0.7,
-        modelName = 'qwen2.5:3b',
+        modelName = 'auto',
         ollamaHost = 'http://127.0.0.1:11434',
         keepAliveMinutes = 30,
-        maxTokens = 1024
+        maxTokens = 1024,
+        think = false,
+        images
       } = req.body || {};
 
       if (!prompt || typeof prompt !== 'string') {
         res.status(400).json({ error: 'Prompt is required' });
         return;
       }
+
+      const attachedImages: string[] = Array.isArray(images)
+        ? images.filter((img: any) => typeof img === 'string' && img.trim().length > 0)
+        : [];
+      const hasImages = attachedImages.length > 0;
 
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -553,26 +686,59 @@ async function startServer() {
       };
 
       // 1. Try local Ollama first (fast /api/tags probe, then generous model-load + stall watchdogs)
-      const cleanHost = (ollamaHost || 'http://127.0.0.1:11434')
-        .replace(/\/+$/, '')
-        .replace('localhost', '127.0.0.1');
+      const safeChatHost = resolveSafeOllamaHost(ollamaHost);
+      const cleanHost = safeChatHost.ok ? safeChatHost.host : 'http://127.0.0.1:11434';
+      const hardware = getCachedHardwareProfile();
 
-      const ollamaProbe = await checkLocalOllamaServer(cleanHost);
+      const ollamaProbe = safeChatHost.ok
+        ? await checkLocalOllamaServer(cleanHost, hardware)
+        : { reachable: false, models: [], modelDetails: [], latencyMs: 0 };
       if (ollamaProbe.reachable && !clientClosed) {
-        const hardware = getCachedHardwareProfile();
-        const requestedModel =
-          typeof modelName === 'string' && modelName.trim().toLowerCase() === 'auto'
-            ? selectBestModelForTier(ollamaProbe.models, {
+        const chatDescriptors = ollamaProbe.modelDetails.filter((m) => m.isChat);
+        const lowerPrompt = prompt.toLowerCase();
+        const isCodingPrompt = /\b(code|python|java|c\+\+|javascript|typescript|html|css|program|script|leetcode|bug|error|debug|function|class|react|sql|api|compile|algorithm|loop|variable|component|rust|golang|csharp|c#)\b/i.test(
+          lowerPrompt
+        );
+
+        let requestedModel = typeof modelName === 'string' ? modelName.trim() : 'auto';
+        if (hasImages) {
+          const explicitDetail = chatDescriptors.find(
+            (m) => m.name.toLowerCase() === requestedModel.toLowerCase()
+          );
+          if (!explicitDetail || !explicitDetail.supportsVision) {
+            requestedModel =
+              selectBestModelForTier(chatDescriptors, {
                 hardware,
-                preferredDefault: 'qwen2.5:3b',
+                preferVision: true,
                 allowUnfitFallback: true
-              }) || 'qwen2.5:3b'
-            : modelName;
+              }) || requestedModel;
+          }
+        } else if (!requestedModel || requestedModel.toLowerCase() === 'auto') {
+          requestedModel =
+            selectBestModelForTier(chatDescriptors, {
+              hardware,
+              preferCoding: isCodingPrompt,
+              preferredDefault: 'qwen3.5:2b',
+              allowUnfitFallback: true
+            }) || 'qwen3.5:2b';
+        }
+
         const effectiveModel = resolveAvailableOllamaModel(
           requestedModel,
-          ollamaProbe.models,
-          'qwen2.5:3b'
+          chatDescriptors.length > 0 ? chatDescriptors : ollamaProbe.modelDetails,
+          'qwen3.5:2b',
+          hardware
         );
+        const selectedDescriptor =
+          ollamaProbe.modelDetails.find(
+            (m) => m.name.toLowerCase() === effectiveModel.toLowerCase()
+          ) || effectiveModel;
+
+        const modelSupportsThinking =
+          typeof selectedDescriptor !== 'string'
+            ? selectedDescriptor.supportsThinking
+            : supportsThinkingModel(effectiveModel);
+        const enableThinking = Boolean(think) && modelSupportsThinking && !hasImages;
 
         // Immediately notify client which model is loading/swapping into VRAM and keep SSE alive
         if (!res.writableEnded) {
@@ -590,10 +756,10 @@ async function startServer() {
         const onUpstreamAbort = () => ollamaAbort.abort();
         upstreamAbort.signal.addEventListener('abort', onUpstreamAbort, { once: true });
 
-        // 90s timeout for cold-loading 7B models into RAM/VRAM; tightened to 45s per chunk once streaming
+        // 90s timeout for cold-loading models into RAM/VRAM; tightened to 45s per chunk once streaming
         let timedOutReason: string | null = null;
         let stallTimer = setTimeout(() => {
-          timedOutReason = `Local Ollama timed out waiting for "${effectiveModel}" to start generating (90s). Check available RAM/VRAM or switch to a smaller model like qwen2.5:3b.`;
+          timedOutReason = `Local Ollama timed out waiting for "${effectiveModel}" to start generating (90s). Check available RAM/VRAM or switch to a smaller model like qwen3.5:2b.`;
           ollamaAbort.abort();
         }, 90000);
 
@@ -606,6 +772,11 @@ async function startServer() {
         };
 
         try {
+          const finalUserMsg: Record<string, unknown> = { role: 'user', content: prompt };
+          if (hasImages) {
+            finalUserMsg.images = attachedImages;
+          }
+
           const ollamaMessages = [
             {
               role: 'system',
@@ -619,9 +790,10 @@ async function startServer() {
                   content: String(m.content || '')
                 }))
               : []),
-            { role: 'user', content: prompt }
+            finalUserMsg
           ];
 
+          // CRITICAL: `think` MUST be a top-level field in Ollama `/api/chat` (never inside `options`)
           const ollamaRes = await fetch(`${cleanHost}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -629,10 +801,11 @@ async function startServer() {
               model: effectiveModel,
               messages: ollamaMessages,
               stream: true,
+              think: enableThinking,
               keep_alive: `${keepAliveMinutes}m`,
               options: {
                 temperature: Number(temperature) || 0.7,
-                num_ctx: resolveChatOllamaNumCtx(effectiveModel, hardware),
+                num_ctx: resolveChatOllamaNumCtx(selectedDescriptor, hardware),
                 num_predict: -1
               }
             }),
@@ -661,6 +834,7 @@ async function startServer() {
           } else if (ollamaRes.body) {
             const reader = ollamaRes.body.getReader();
             const decoder = new TextDecoder();
+            const thinkState = createThinkStreamState();
             let ndjsonCarry = '';
             let hasOutput = false;
             let ttftMs: number | null = null;
@@ -668,6 +842,41 @@ async function startServer() {
             let streamDone = false;
             let doneReason: string | undefined;
             let ollamaErr: string | null = null;
+
+            const markFirstOutput = () => {
+              if (!hasOutput) {
+                hasOutput = true;
+                ttftMs = Math.max(1, Date.now() - requestStart);
+                writeEvent({
+                  meta: {
+                    provider: 'ollama',
+                    model: effectiveModel,
+                    ttftMs
+                  }
+                });
+              }
+            };
+
+            const emitThinkingAndContent = (thinkingText?: string, contentText?: string) => {
+              if (thinkingText) {
+                markFirstOutput();
+                totalChars += thinkingText.length;
+                writeEvent({ type: 'thinking', thinking: thinkingText });
+              }
+              if (contentText) {
+                const seg = splitInlineThinkChunk(thinkState, contentText);
+                if (seg.thinking) {
+                  markFirstOutput();
+                  totalChars += seg.thinking.length;
+                  writeEvent({ type: 'thinking', thinking: seg.thinking });
+                }
+                if (seg.content) {
+                  markFirstOutput();
+                  totalChars += seg.content.length;
+                  writeEvent({ type: 'content', text: seg.content });
+                }
+              }
+            };
 
             while (!clientClosed && !streamDone) {
               const { done, value } = await reader.read();
@@ -684,21 +893,7 @@ async function startServer() {
                   streamDone = true;
                   break;
                 }
-                if (evt.text) {
-                  if (!hasOutput) {
-                    hasOutput = true;
-                    ttftMs = Math.max(1, Date.now() - requestStart);
-                    writeEvent({
-                      meta: {
-                        provider: 'ollama',
-                        model: effectiveModel,
-                        ttftMs
-                      }
-                    });
-                  }
-                  totalChars += evt.text.length;
-                  writeEvent({ text: evt.text });
-                }
+                emitThinkingAndContent(evt.thinking, evt.text);
                 if (evt.doneReason) {
                   doneReason = evt.doneReason;
                 }
@@ -716,21 +911,26 @@ async function startServer() {
                 if (evt.error) {
                   ollamaErr = evt.error;
                 } else {
-                  if (evt.text) {
-                    if (!hasOutput) {
-                      hasOutput = true;
-                      ttftMs = Math.max(1, Date.now() - requestStart);
-                      writeEvent({
-                        meta: { provider: 'ollama', model: effectiveModel, ttftMs }
-                      });
-                    }
-                    totalChars += evt.text.length;
-                    writeEvent({ text: evt.text });
-                  }
+                  emitThinkingAndContent(evt.thinking, evt.text);
                   if (evt.doneReason) {
                     doneReason = evt.doneReason;
                   }
                 }
+              }
+            }
+
+            // Flush any buffered inline <think> tag tail
+            if (!clientClosed && !ollamaErr) {
+              const tail = flushInlineThinkState(thinkState);
+              if (tail.thinking) {
+                markFirstOutput();
+                totalChars += tail.thinking.length;
+                writeEvent({ type: 'thinking', thinking: tail.thinking });
+              }
+              if (tail.content) {
+                markFirstOutput();
+                totalChars += tail.content.length;
+                writeEvent({ type: 'content', text: tail.content });
               }
             }
 
@@ -802,9 +1002,22 @@ async function startServer() {
           }
         }
       }
+      const finalParts: any[] = [];
+      if (hasImages) {
+        for (const rawImg of attachedImages) {
+          const dataUrlMatch = rawImg.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          finalParts.push({
+            inlineData: {
+              mimeType: dataUrlMatch ? dataUrlMatch[1] : 'image/png',
+              data: dataUrlMatch ? dataUrlMatch[2] : rawImg
+            }
+          });
+        }
+      }
+      finalParts.push({ text: prompt });
       contents.push({
         role: 'user',
-        parts: [{ text: prompt }]
+        parts: finalParts
       });
 
       writeEvent({
@@ -850,7 +1063,7 @@ async function startServer() {
             });
           }
           totalChars += text.length;
-          writeEvent({ text });
+          writeEvent({ type: 'content', text });
         }
       }
 
@@ -885,14 +1098,14 @@ async function startServer() {
     }
   });
 
-  // Vision Analysis Endpoint
+  // Vision Analysis Endpoint (auto-routes to installed native vision models like qwen3.5 / qwen3-vl)
   app.post('/api/jarvis/vision', async (req, res) => {
     try {
       const {
         prompt = 'Describe this image concisely and list key technical components.',
         imageBase64,
         mimeType = 'image/png',
-        visionModel = 'llama3.2-vision:latest',
+        visionModel = 'auto',
         ollamaHost = 'http://127.0.0.1:11434'
       } = req.body || {};
 
@@ -901,31 +1114,58 @@ async function startServer() {
         return;
       }
 
-      // 1. Try local Ollama Vision first
-      const cleanHost = (ollamaHost || 'http://127.0.0.1:11434')
-        .replace(/\/+$/, '')
-        .replace('localhost', '127.0.0.1');
+      // 1. Try local Ollama Vision first (probe installed vision-capable models)
+      const safeVisionHost = resolveSafeOllamaHost(ollamaHost);
+      const cleanHost = safeVisionHost.ok ? safeVisionHost.host : 'http://127.0.0.1:11434';
 
-      if (!mimeType.includes('svg')) {
+      if (safeVisionHost.ok && !mimeType.includes('svg')) {
         try {
-          const ctrl = new AbortController();
-          const tId = setTimeout(() => ctrl.abort(), 2000);
-          const ollamaRes = await fetch(`${cleanHost}/api/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: visionModel,
-              messages: [{ role: 'user', content: prompt, images: [imageBase64] }],
-              stream: false
-            }),
-            signal: ctrl.signal
-          });
-          clearTimeout(tId);
-          if (ollamaRes.ok) {
-            const data: any = await ollamaRes.json();
-            if (data?.message?.content) {
-              res.json({ summary: data.message.content, source: 'ollama' });
-              return;
+          const hardware = getCachedHardwareProfile();
+          const probe = await checkLocalOllamaServer(cleanHost, hardware);
+          if (probe.reachable) {
+            const requestedVision = typeof visionModel === 'string' ? visionModel.trim() : 'auto';
+            const installedMatch = probe.modelDetails.find(
+              (m) =>
+                m.isChat &&
+                m.supportsVision &&
+                m.name.toLowerCase() === requestedVision.toLowerCase()
+            );
+            const effectiveVisionModel =
+              installedMatch?.name ||
+              selectBestModelForTier(probe.modelDetails, {
+                hardware,
+                preferVision: true,
+                allowUnfitFallback: true
+              }) ||
+              (requestedVision && requestedVision.toLowerCase() !== 'auto'
+                ? requestedVision
+                : 'qwen3.5:2b');
+
+            const ctrl = new AbortController();
+            const tId = setTimeout(() => ctrl.abort(), 45000);
+            const ollamaRes = await fetch(`${cleanHost}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: effectiveVisionModel,
+                messages: [{ role: 'user', content: prompt, images: [imageBase64] }],
+                stream: false,
+                think: false
+              }),
+              signal: ctrl.signal
+            });
+            clearTimeout(tId);
+            if (ollamaRes.ok) {
+              const data: any = await ollamaRes.json();
+              const cleanSummary = stripThinkTags(data?.message?.content || '').trim();
+              if (cleanSummary) {
+                res.json({
+                  summary: cleanSummary,
+                  source: 'ollama',
+                  modelUsed: effectiveVisionModel
+                });
+                return;
+              }
             }
           }
         } catch {
@@ -981,7 +1221,7 @@ async function startServer() {
         contextNotes = '',
         includeMemory = false,
         memory = {},
-        modelName = 'vai-doc:latest',
+        modelName = 'auto',
         ollamaHost = 'http://127.0.0.1:11434',
         keepAliveMinutes = 30
       } = req.body || {};
@@ -1028,7 +1268,7 @@ async function startServer() {
         totalSlides = 1,
         instruction = '',
         contextNotes = '',
-        modelName = 'vai-doc:latest',
+        modelName = 'auto',
         ollamaHost = 'http://127.0.0.1:11434',
         keepAliveMinutes = 30
       } = req.body || {};
@@ -1113,7 +1353,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa'
     });
     app.use(vite.middlewares);

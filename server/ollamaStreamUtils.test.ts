@@ -25,6 +25,17 @@ test('consumeOllamaNdjson buffers JSON lines split across TCP chunks and forward
   assert.equal(step2.remainder, '');
 });
 
+test('consumeOllamaNdjson forwards message.thinking tokens independently of content', () => {
+  const step = consumeOllamaNdjson(
+    '',
+    '{"message":{"thinking":"Inspecting stack"},"done":false}\n{"message":{"content":"Done"},"done":true,"done_reason":"stop"}\n'
+  );
+  assert.deepEqual(step.events, [
+    { text: undefined, thinking: 'Inspecting stack', done: false },
+    { text: 'Done', done: true, doneReason: 'stop' }
+  ]);
+});
+
 test('consumeOllamaNdjson surfaces Ollama error payloads immediately', () => {
   const step = consumeOllamaNdjson('', '{"error":"model requires more system memory"}\n');
   assert.deepEqual(step.events, [{ error: 'model requires more system memory' }]);
@@ -67,34 +78,34 @@ test('resolveChatOllamaNumCtx dynamically scales context window across all 4 VRA
   assert.equal(resolveOllamaNumCtx('llama3.1:8b', 8192), 2048);
 });
 
-test('pickWarmUpModel prefers highest-capability installed model fitting the detected VRAM tier', () => {
+test('pickWarmUpModel prefers Qwen 3/3.5 default and highest-capability installed model fitting VRAM', () => {
   const tier2 = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
   const tier3 = buildHardwareProfile('NVIDIA GeForce RTX 4060', 12, 32);
   const tier4 = buildHardwareProfile('NVIDIA GeForce RTX 4090', 24, 64);
 
-  // Entry GPU: sticks to 3B, avoids 7B/vision/embed
+  // Entry GPU: prefers qwen3.5:2b over legacy models, avoids 7B/vision/embed
   assert.equal(
-    pickWarmUpModel(['qwen2.5-coder:7b', 'qwen2.5:3b', 'llama3.2-vision:latest'], 'qwen2.5:3b', tier2),
-    'qwen2.5:3b'
+    pickWarmUpModel(['qwen2.5-coder:7b', 'qwen2.5:3b', 'qwen3.5:2b', 'nomic-embed-text:latest'], undefined, tier2),
+    'qwen3.5:2b'
   );
   assert.equal(
-    pickWarmUpModel(['qwen2.5-coder:7b', 'llama3.2-vision:latest', 'nomic-embed-text:latest'], 'qwen2.5:3b', tier2),
+    pickWarmUpModel(['qwen2.5-coder:7b', 'llama3.2-vision:latest', 'nomic-embed-text:latest'], 'qwen3.5:2b', tier2),
     null
   );
   assert.equal(
-    pickWarmUpModel(['qwen2.5-coder:7b', 'llama3.2:3b'], 'qwen2.5:3b', tier2),
+    pickWarmUpModel(['qwen2.5-coder:7b', 'llama3.2:3b'], 'qwen3.5:2b', tier2),
     'llama3.2:3b'
   );
 
   // Mid-Range GPU: warms up highest model <= 14B
   assert.equal(
-    pickWarmUpModel(['qwen2.5:3b', 'llama3.1:8b', 'qwen2.5:14b', 'qwen2.5:32b'], 'qwen2.5:3b', tier3),
+    pickWarmUpModel(['qwen2.5:3b', 'llama3.1:8b', 'qwen2.5:14b', 'qwen2.5:32b'], 'qwen3.5:2b', tier3),
     'qwen2.5:14b'
   );
 
   // High-End GPU: warms up highest model <= 32B
   assert.equal(
-    pickWarmUpModel(['qwen2.5:3b', 'qwen2.5:14b', 'qwen2.5:32b', 'llama3.3:70b'], 'qwen2.5:3b', tier4),
+    pickWarmUpModel(['qwen2.5:3b', 'qwen2.5:14b', 'qwen2.5:32b', 'llama3.3:70b'], 'qwen3.5:2b', tier4),
     'qwen2.5:32b'
   );
 });

@@ -117,7 +117,7 @@ export const VisionView: React.FC<VisionViewProps> = ({
             prompt: customPrompt,
             imageBase64: base64Data,
             mimeType,
-            visionModel: settings.visionModel || 'llama3.2-vision:latest',
+            visionModel: settings.visionModel || 'auto',
             ollamaHost: settings.ollamaHost || 'http://localhost:11434'
           })
         });
@@ -133,7 +133,7 @@ export const VisionView: React.FC<VisionViewProps> = ({
                 minute: '2-digit',
                 second: '2-digit'
               }),
-              modelUsed: settings.visionModel,
+              modelUsed: data.model || settings.visionModel || 'auto',
               summary: data.summary,
               detections: [
                 { label: 'Primary Subject', confidence: 98.4, status: 'Verified' },
@@ -152,13 +152,17 @@ export const VisionView: React.FC<VisionViewProps> = ({
     setTimeout(() => {
       setIsScanning(false);
       sfx.playCommandConfirm();
+      const effectiveVisionLabel =
+        settings.visionModel && settings.visionModel !== 'auto'
+          ? settings.visionModel
+          : 'auto (native vision)';
       setAnalysisResult({
         timestamp: new Date().toLocaleTimeString([], {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit'
         }),
-        modelUsed: settings.visionModel || 'llama3.2-vision:latest',
+        modelUsed: effectiveVisionLabel,
         summary: selectedTitle.includes('Router')
           ? 'Diagram illustrates the J.A.R.V.I.S inference pipeline connecting the sticky auto-router to Qwen 2.5 Coder 7B and the persistent key-value memory buffer.'
           : selectedTitle.includes('Telemetry')
@@ -169,7 +173,7 @@ export const VisionView: React.FC<VisionViewProps> = ({
           { label: 'Typography & Labels', confidence: 96.8, status: 'Extracted' },
           { label: 'Layout Hierarchy', confidence: 94.5, status: 'Verified' }
         ],
-        extractedText: `FRAME: ${selectedTitle.toUpperCase()} · MODEL: ${settings.visionModel}`
+        extractedText: `FRAME: ${selectedTitle.toUpperCase()} · MODEL: ${effectiveVisionLabel}`
       });
     }, 850);
   };
@@ -186,7 +190,12 @@ export const VisionView: React.FC<VisionViewProps> = ({
             </h1>
             <p className="text-xs text-zinc-400 mt-1">
               Upload any image or select a schematic below to analyze with{' '}
-              <code className="font-mono text-orange-400">{settings.visionModel}</code>.
+              <code className="font-mono text-orange-400">
+                {settings.visionModel && settings.visionModel !== 'auto'
+                  ? settings.visionModel
+                  : 'Auto (Installed Vision Model)'}
+              </code>
+              .
             </p>
           </div>
 

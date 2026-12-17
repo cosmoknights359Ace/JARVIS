@@ -9,7 +9,16 @@ import {
   OllamaInstalledModel
 } from '../types';
 import { getShort } from './attribution';
-import { formatHardwareReadout, selectBestModelForTier } from '../utils/hardwareTier';
+import {
+  ModelDescriptor,
+  formatHardwareReadout,
+  getModelFitBadge,
+  isEmbeddingOrNonChatModel,
+  resolveModelParamsB,
+  selectBestModelForTier,
+  supportsThinkingModel,
+  supportsVisionModel
+} from '../utils/hardwareTier';
 import {
   consumeOllamaPullNdjson,
   OllamaPullProgressEvent
@@ -330,6 +339,10 @@ export type JarvisStreamEvent =
       ttftMs: number;
     }
   | {
+      type: 'thinking';
+      content: string;
+    }
+  | {
       type: 'text';
       content: string;
     }
@@ -355,9 +368,42 @@ export class JarvisRouter {
     prompt: string,
     selectedModel: string,
     settings: JarvisSettings,
-    installedModels?: string[],
-    hardware?: HardwareProfile | null
+    installedModels?: ModelDescriptor[],
+    hardware?: HardwareProfile | null,
+    options?: { hasImage?: boolean }
   ): string {
+    const hasLocalInventory = Array.isArray(installedModels) && installedModels.length > 0;
+
+    if (options?.hasImage) {
+      if (selectedModel !== 'auto' && hasLocalInventory) {
+        const match = installedModels!.find((m) => {
+          const name = typeof m === 'string' ? m : m.name;
+          return name.toLowerCase() === selectedModel.toLowerCase();
+        });
+        const supportsVis =
+          match &&
+          (typeof match === 'string'
+            ? supportsVisionModel(match)
+            : typeof match.supportsVision === 'boolean'
+            ? match.supportsVision
+            : supportsVisionModel(match.name, match.capabilities));
+        if (supportsVis) {
+          return selectedModel;
+        }
+      }
+      if (hasLocalInventory) {
+        const visionPick = selectBestModelForTier(installedModels!, {
+          hardware,
+          preferVision: true,
+          allowUnfitFallback: true
+        });
+        if (visionPick) return visionPick;
+      }
+      return settings.visionModel && settings.visionModel !== 'auto'
+        ? settings.visionModel
+        : 'qwen3.5:2b';
+    }
+
     if (selectedModel !== 'auto') {
       return selectedModel;
     }
@@ -368,19 +414,16 @@ export class JarvisRouter {
       return regex.test(lower);
     });
 
-    const hasLocalInventory = Array.isArray(installedModels) && installedModels.length > 0;
-
     if (isCoding) {
-      const tierCoder =
-        hasLocalInventory && hardware
-          ? selectBestModelForTier(installedModels, {
-              hardware,
-              preferCoding: true,
-              preferredDefault: settings.codingModel,
-              allowUnfitFallback: true
-            })
-          : null;
-      this.stickyModel = tierCoder || settings.codingModel || 'qwen2.5-coder:7b';
+      const tierCoder = hasLocalInventory
+        ? selectBestModelForTier(installedModels!, {
+            hardware,
+            preferCoding: true,
+            preferredDefault: settings.codingModel,
+            allowUnfitFallback: true
+          })
+        : null;
+      this.stickyModel = tierCoder || settings.codingModel || 'qwen2.5-coder:3b';
       this.stickyCount = 3;
       return this.stickyModel;
     }
@@ -391,8 +434,8 @@ export class JarvisRouter {
     }
 
     this.stickyModel = null;
-    if (hasLocalInventory && hardware) {
-      const tierGeneral = selectBestModelForTier(installedModels, {
+    if (hasLocalInventory) {
+      const tierGeneral = selectBestModelForTier(installedModels!, {
         hardware,
         preferCoding: false,
         preferredDefault: settings.generalModel,
@@ -402,7 +445,7 @@ export class JarvisRouter {
         return tierGeneral;
       }
     }
-    return settings.generalModel || 'qwen2.5:3b';
+    return settings.generalModel || 'qwen3.5:2b';
   }
 }
 
@@ -482,19 +525,85 @@ export async function probeLocalOllama(host: string): Promise<HealthProbeResult>
           ? data.warmUp.model.trim()
           : null;
 
-      const models: string[] = Array.isArray(data?.models) ? data.models : [];
+      const rawModels: string[] = Array.isArray(data?.models) ? data.models : [];
       const modelDetails: OllamaInstalledModel[] = Array.isArray(data?.modelDetails)
         ? data.modelDetails
             .filter((m: any) => typeof m?.name === 'string' && m.name.trim())
-            .map((m: any) => ({
-              name: String(m.name).trim(),
-              size: typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null,
-              modifiedAt: typeof m.modifiedAt === 'string' ? m.modifiedAt : undefined,
-              parameterSize: typeof m.parameterSize === 'string' ? m.parameterSize : undefined,
-              quantizationLevel:
-                typeof m.quantizationLevel === 'string' ? m.quantizationLevel : undefined
-            }))
-        : models.map((name) => ({ name, size: null }));
+            .map((m: any) => {
+              const name = String(m.name).trim();
+              const sizeBytes =
+                typeof m.sizeBytes === 'number' && Number.isFinite(m.sizeBytes)
+                  ? m.sizeBytes
+                  : typeof m.size === 'number' && Number.isFinite(m.size)
+                  ? m.size
+                  : null;
+              const parameterSize =
+                typeof m.parameterSize === 'string' ? m.parameterSize : undefined;
+              const capabilities = Array.isArray(m.capabilities)
+                ? m.capabilities.map((c: any) => String(c).toLowerCase()).filter(Boolean)
+                : undefined;
+              const paramSizeB =
+                typeof m.paramSizeB === 'number' && Number.isFinite(m.paramSizeB)
+                  ? m.paramSizeB
+                  : resolveModelParamsB({ name, parameterSize, sizeBytes });
+              const isChat =
+                typeof m.isChat === 'boolean'
+                  ? m.isChat
+                  : !isEmbeddingOrNonChatModel(name, capabilities);
+              const supportsThinking =
+                typeof m.supportsThinking === 'boolean'
+                  ? m.supportsThinking
+                  : isChat && supportsThinkingModel(name, capabilities);
+              const supportsVision =
+                typeof m.supportsVision === 'boolean'
+                  ? m.supportsVision
+                  : isChat && supportsVisionModel(name, capabilities);
+              const tierBadge =
+                m.tierBadge === 'Optimal' ||
+                m.tierBadge === 'Heavy' ||
+                m.tierBadge === 'Too Heavy'
+                  ? m.tierBadge
+                  : getModelFitBadge({ name, paramSizeB, parameterSize, sizeBytes });
+
+              return {
+                name,
+                paramSizeB,
+                sizeBytes,
+                size: sizeBytes,
+                tierBadge,
+                supportsThinking,
+                supportsVision,
+                isChat,
+                capabilities,
+                modifiedAt: typeof m.modifiedAt === 'string' ? m.modifiedAt : undefined,
+                parameterSize,
+                quantizationLevel:
+                  typeof m.quantizationLevel === 'string' ? m.quantizationLevel : undefined
+              };
+            })
+        : rawModels.map((rawName) => {
+            const name = String(rawName).trim();
+            const isChat = !isEmbeddingOrNonChatModel(name);
+            return {
+              name,
+              paramSizeB: resolveModelParamsB(name),
+              sizeBytes: null,
+              size: null,
+              tierBadge: getModelFitBadge(name),
+              supportsThinking: isChat && supportsThinkingModel(name),
+              supportsVision: isChat && supportsVisionModel(name),
+              isChat
+            };
+          });
+
+      const detailByLower = new Map(modelDetails.map((d) => [d.name.toLowerCase(), d]));
+      const models = rawModels.filter((name) => {
+        const clean = String(name || '').trim();
+        if (!clean) return false;
+        const d = detailByLower.get(clean.toLowerCase());
+        if (d) return d.isChat;
+        return !isEmbeddingOrNonChatModel(clean);
+      });
 
       return {
         reachable,
@@ -1005,7 +1114,8 @@ export async function* streamJarvisResponse(
   memory: MemoryStore,
   chatHistory: ChatMessage[],
   settings: JarvisSettings,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { thinkEnabled?: boolean; images?: string[] }
 ): AsyncGenerator<JarvisStreamEvent, void, unknown> {
   const sysPrompt = buildSystemPrompt(memory);
   const recentTurns = chatHistory
@@ -1016,21 +1126,27 @@ export async function* streamJarvisResponse(
       content: m.content
     }));
 
+  const payload: Record<string, unknown> = {
+    prompt: userText,
+    history: recentTurns,
+    systemInstruction: sysPrompt,
+    temperature: settings.temperature,
+    modelName,
+    ollamaHost: settings.ollamaHost || 'http://localhost:11434',
+    keepAliveMinutes: settings.keepAliveMinutes,
+    maxTokens: settings.maxTokens,
+    think: Boolean(options?.thinkEnabled)
+  };
+  if (Array.isArray(options?.images) && options.images.length > 0) {
+    payload.images = options.images;
+  }
+
   try {
     const response = await fetch('/api/jarvis/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({
-        prompt: userText,
-        history: recentTurns,
-        systemInstruction: sysPrompt,
-        temperature: settings.temperature,
-        modelName,
-        ollamaHost: settings.ollamaHost || 'http://localhost:11434',
-        keepAliveMinutes: settings.keepAliveMinutes,
-        maxTokens: settings.maxTokens
-      })
+      body: JSON.stringify(payload)
     });
 
     if (!response.ok) {
@@ -1053,6 +1169,7 @@ export async function* streamJarvisResponse(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let accumulated = '';
+    let accumulatedThinking = '';
     let sseBuffer = '';
 
     const onAbort = () => {
@@ -1101,6 +1218,14 @@ export async function* streamJarvisResponse(
                   ttftMs: Number(parsed.meta.ttftMs) || 0
                 };
               }
+              if (
+                (parsed.type === 'thinking' || typeof parsed.thinking === 'string') &&
+                typeof parsed.thinking === 'string' &&
+                parsed.thinking.length > 0
+              ) {
+                accumulatedThinking += parsed.thinking;
+                yield { type: 'thinking', content: accumulatedThinking };
+              }
               if (typeof parsed.text === 'string' && parsed.text.length > 0) {
                 accumulated += parsed.text;
                 yield { type: 'text', content: accumulated };
@@ -1140,6 +1265,14 @@ export async function* streamJarvisResponse(
               yield { type: 'error', message: String(parsed.error) };
               return;
             }
+            if (
+              (parsed.type === 'thinking' || typeof parsed.thinking === 'string') &&
+              typeof parsed.thinking === 'string' &&
+              parsed.thinking.length > 0
+            ) {
+              accumulatedThinking += parsed.thinking;
+              yield { type: 'thinking', content: accumulatedThinking };
+            }
             if (typeof parsed.text === 'string' && parsed.text.length > 0) {
               accumulated += parsed.text;
               yield { type: 'text', content: accumulated };
@@ -1166,7 +1299,7 @@ export async function* streamJarvisResponse(
 
       if (signal?.aborted) return;
 
-      if (!accumulated.trim()) {
+      if (!accumulated.trim() && !accumulatedThinking.trim()) {
         yield {
           type: 'error',
           message: 'No response was generated. Verify your local Ollama server or Gemini API key.'
