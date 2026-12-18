@@ -631,9 +631,242 @@ Strict Rules:
   return { system, user: JSON.stringify(userObj, null, 2) };
 }
 
+const XSLIDE_ITEM_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    layout: {
+      type: 'string',
+      enum: ['title', 'bullets', 'split_image', 'two_column', 'stat_highlight', 'table', 'key_takeaway']
+    },
+    kicker: { type: 'string' },
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    leftTitle: { type: 'string' },
+    rightTitle: { type: 'string' },
+    takeaway: { type: 'string' },
+    bullets: { type: 'array', items: { type: 'string' } },
+    secondaryBullets: { type: 'array', items: { type: 'string' } },
+    headers: { type: 'array', items: { type: 'string' } },
+    rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+    highlightStat: {
+      type: 'object',
+      properties: {
+        value: { type: 'string' },
+        label: { type: 'string' }
+      }
+    },
+    speaker_notes: { type: 'string' },
+    imageQuery: { type: 'string' }
+  },
+  required: ['layout', 'title', 'speaker_notes', 'imageQuery']
+};
+
+const XSLIDE_DECK_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    slides: {
+      type: 'array',
+      items: XSLIDE_ITEM_JSON_SCHEMA
+    }
+  },
+  required: ['title', 'slides']
+};
+
+const XSLIDE_RAW_JSON_REMINDER =
+  'Return ONLY a raw JSON object starting with {"title": ..., "slides": [...]} with no markdown fences.';
+
+function stripChatterAndFencesForJson(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  let text = stripThinkTags(raw)
+    .replace(/<think>[\s\S]*$/gi, '')
+    .replace(/<\/?think>/gi, '')
+    .trim();
+
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    return fenceMatch[1].trim();
+  }
+  return text.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+}
+
+function parseTolerantXslideJson(raw: string): any | null {
+  const cleaned = stripChatterAndFencesForJson(raw);
+  if (!cleaned) return null;
+
+  const direct = extractJsonPayload(cleaned);
+  if (direct !== null) return direct;
+
+  // Fallback: slice from earliest '{'/'[' to latest matching '}'/']'
+  const firstObj = cleaned.indexOf('{');
+  const firstArr = cleaned.indexOf('[');
+  const candidates: Array<[number, number]> = [];
+  if (firstObj !== -1) {
+    const lastObj = cleaned.lastIndexOf('}');
+    if (lastObj > firstObj) candidates.push([firstObj, lastObj]);
+  }
+  if (firstArr !== -1) {
+    const lastArr = cleaned.lastIndexOf(']');
+    if (lastArr > firstArr) candidates.push([firstArr, lastArr]);
+  }
+  candidates.sort((a, b) => a[0] - b[0]);
+
+  for (const [start, end] of candidates) {
+    try {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    } catch {
+      // try next slice
+    }
+  }
+  return null;
+}
+
+function isSlideLikeObjectArray(val: unknown): val is any[] {
+  return (
+    Array.isArray(val) &&
+    val.length > 0 &&
+    val.some(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        (typeof (item as any).title === 'string' ||
+          Array.isArray((item as any).bullets) ||
+          typeof (item as any).kicker === 'string' ||
+          typeof (item as any).eyebrow === 'string' ||
+          Array.isArray((item as any).rows))
+    )
+  );
+}
+
+function findFirstSlideLikeArray(node: unknown, depth = 0): any[] | null {
+  if (depth > 4 || !node || typeof node !== 'object') return null;
+  if (isSlideLikeObjectArray(node)) return node;
+  if (Array.isArray(node)) return null;
+
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (isSlideLikeObjectArray(value)) {
+      return value;
+    }
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = findFirstSlideLikeArray(value, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function normalizeXslideRawSlideAliases(slide: any): any {
+  if (!slide || typeof slide !== 'object' || Array.isArray(slide)) return slide;
+  const copy = { ...slide };
+
+  // Support leftColumn / rightColumn aliases if a model emits structured columns
+  if (copy.leftColumn && typeof copy.leftColumn === 'object') {
+    if (Array.isArray(copy.leftColumn)) {
+      if (!Array.isArray(copy.bullets)) copy.bullets = copy.leftColumn;
+    } else {
+      if (!copy.leftTitle && typeof copy.leftColumn.title === 'string') {
+        copy.leftTitle = copy.leftColumn.title;
+      }
+      if (!Array.isArray(copy.bullets) && Array.isArray(copy.leftColumn.bullets)) {
+        copy.bullets = copy.leftColumn.bullets;
+      }
+    }
+  }
+  if (copy.rightColumn && typeof copy.rightColumn === 'object') {
+    if (Array.isArray(copy.rightColumn)) {
+      if (!Array.isArray(copy.secondaryBullets)) copy.secondaryBullets = copy.rightColumn;
+    } else {
+      if (!copy.rightTitle && typeof copy.rightColumn.title === 'string') {
+        copy.rightTitle = copy.rightColumn.title;
+      }
+      if (!Array.isArray(copy.secondaryBullets) && Array.isArray(copy.rightColumn.bullets)) {
+        copy.secondaryBullets = copy.rightColumn.bullets;
+      }
+    }
+  }
+  return copy;
+}
+
+function unwrapXslideDeckPayload(
+  rawText: string,
+  fallbackTopic: string
+): { title: string; subtitle: string; slides: any[] } | null {
+  const parsed = parseTolerantXslideJson(rawText);
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) return null;
+    return {
+      title: fallbackTopic,
+      subtitle: '',
+      slides: parsed.map(normalizeXslideRawSlideAliases)
+    };
+  }
+
+  let container: any = parsed;
+  let slides: any[] | null = null;
+
+  if (Array.isArray(parsed.slides) && parsed.slides.length > 0) {
+    slides = parsed.slides;
+  } else if (Array.isArray(parsed.presentation?.slides) && parsed.presentation.slides.length > 0) {
+    container = parsed.presentation;
+    slides = parsed.presentation.slides;
+  } else if (Array.isArray(parsed.deck?.slides) && parsed.deck.slides.length > 0) {
+    container = parsed.deck;
+    slides = parsed.deck.slides;
+  } else if (Array.isArray(parsed.data?.slides) && parsed.data.slides.length > 0) {
+    container = parsed.data;
+    slides = parsed.data.slides;
+  } else if (Array.isArray(parsed.pages) && parsed.pages.length > 0) {
+    slides = parsed.pages;
+  } else {
+    slides = findFirstSlideLikeArray(parsed);
+  }
+
+  if (!slides || slides.length === 0) return null;
+
+  return {
+    title:
+      typeof container?.title === 'string' && container.title.trim()
+        ? container.title
+        : typeof parsed?.title === 'string' && parsed.title.trim()
+        ? parsed.title
+        : fallbackTopic,
+    subtitle:
+      typeof container?.subtitle === 'string'
+        ? container.subtitle
+        : typeof parsed?.subtitle === 'string'
+        ? parsed.subtitle
+        : '',
+    slides: slides.map(normalizeXslideRawSlideAliases)
+  };
+}
+
+function unwrapXslideSingleSlidePayload(rawText: string): any | null {
+  const parsed = parseTolerantXslideJson(rawText);
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  let candidate: any = parsed;
+  if (Array.isArray(parsed)) {
+    candidate = parsed[0];
+  } else if (parsed.slide && typeof parsed.slide === 'object') {
+    candidate = parsed.slide;
+  } else if (Array.isArray(parsed.slides) && parsed.slides.length > 0) {
+    candidate = parsed.slides[0];
+  }
+
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  const normalized = normalizeXslideRawSlideAliases(candidate);
+  return typeof normalized.title === 'string' && normalized.title.trim() ? normalized : null;
+}
+
 type XslideOllamaCallResult =
-  | { ok: true; data: any; modelUsed: string }
-  | { ok: false; kind: 'offline' | 'timeout' | 'http' | 'invalid_json'; statusCode: number; error: string };
+  | { ok: true; rawContent: string; modelUsed: string }
+  | { ok: false; kind: 'offline' | 'timeout' | 'http' | 'empty'; statusCode: number; error: string; rawContent?: string };
 
 async function callXslideOllamaJson(
   cleanHost: string,
@@ -641,38 +874,49 @@ async function callXslideOllamaJson(
   hardware: HardwareProfile,
   system: string,
   user: string,
-  keepAliveMinutes: number
+  keepAliveMinutes: number,
+  options?: {
+    formatSchema?: Record<string, unknown> | null;
+    temperature?: number;
+  }
 ): Promise<XslideOllamaCallResult> {
   const effectiveModel = selectedDescriptor.name;
   const numCtx = Math.min(4096, resolveTierNumCtx(selectedDescriptor, hardware));
+  const temperature = options?.temperature ?? 0.3;
+  const formatSchema = options?.formatSchema;
 
   const chatCtrl = new AbortController();
   const chatTimer = setTimeout(() => chatCtrl.abort(), XSLIDE_OLLAMA_TIMEOUT_MS);
 
   try {
-    // CRITICAL: top-level `think: false` (never inside `options`) + `format: "json"`
+    const requestPayload: Record<string, unknown> = {
+      model: effectiveModel,
+      stream: false,
+      think: false,
+      keep_alive: `${Number(keepAliveMinutes) || 30}m`,
+      options: {
+        temperature,
+        presence_penalty: 0,
+        repeat_penalty: 1.05,
+        num_predict: 3072,
+        num_ctx: numCtx
+      },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user }
+      ]
+    };
+
+    if (formatSchema !== null && formatSchema !== undefined) {
+      requestPayload.format = formatSchema;
+    }
+
+    // CRITICAL: top-level `think: false` (never inside `options`)
     const res = await fetch(`${cleanHost}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: chatCtrl.signal,
-      body: JSON.stringify({
-        model: effectiveModel,
-        stream: false,
-        think: false,
-        format: 'json',
-        keep_alive: `${Number(keepAliveMinutes) || 30}m`,
-        options: {
-          temperature: 0.3,
-          presence_penalty: 0,
-          repeat_penalty: 1.05,
-          num_predict: 3072,
-          num_ctx: numCtx
-        },
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user }
-        ]
-      })
+      body: JSON.stringify(requestPayload)
     });
     clearTimeout(chatTimer);
 
@@ -709,9 +953,10 @@ async function callXslideOllamaJson(
     } catch {
       return {
         ok: false,
-        kind: 'invalid_json',
+        kind: 'empty',
         statusCode: 502,
-        error: `Model "${effectiveModel}" returned invalid JSON.`
+        error: `Model "${effectiveModel}" returned invalid JSON.`,
+        rawContent: ''
       };
     }
 
@@ -724,27 +969,18 @@ async function callXslideOllamaJson(
       };
     }
 
-    const rawContent = payload?.message?.content;
-    if (typeof rawContent !== 'string' || !rawContent.trim()) {
+    const rawContent = typeof payload?.message?.content === 'string' ? payload.message.content : '';
+    if (!rawContent.trim()) {
       return {
         ok: false,
-        kind: 'invalid_json',
+        kind: 'empty',
         statusCode: 502,
-        error: `Model "${effectiveModel}" returned invalid JSON (empty response).`
+        error: `Model "${effectiveModel}" returned invalid JSON (empty response).`,
+        rawContent
       };
     }
 
-    const parsed = extractJsonPayload(rawContent);
-    if (!parsed || typeof parsed !== 'object') {
-      return {
-        ok: false,
-        kind: 'invalid_json',
-        statusCode: 502,
-        error: `Model "${effectiveModel}" returned invalid JSON.`
-      };
-    }
-
-    return { ok: true, data: parsed, modelUsed: effectiveModel };
+    return { ok: true, rawContent, modelUsed: effectiveModel };
   } catch (err: any) {
     clearTimeout(chatTimer);
     if (err?.name === 'AbortError') {
@@ -1860,10 +2096,11 @@ async function startServer() {
         hardware,
         initialPrompt.system,
         initialPrompt.user,
-        safeKeepAlive
+        safeKeepAlive,
+        { formatSchema: XSLIDE_DECK_JSON_SCHEMA, temperature: 0.3 }
       );
 
-      if (firstCall.ok === false) {
+      if (firstCall.ok === false && firstCall.kind !== 'empty') {
         if (firstCall.kind === 'offline') {
           const aiClient = getAiClient();
           if (aiClient) {
@@ -1890,8 +2127,57 @@ async function startServer() {
         return;
       }
 
-      let parsed = firstCall.data;
-      if (!Array.isArray(parsed?.slides) || parsed.slides.length === 0) {
+      const firstRawContent = firstCall.ok ? firstCall.rawContent : firstCall.rawContent || '';
+      let parsed = unwrapXslideDeckPayload(firstRawContent, cleanTopic);
+
+      // Qwen 3 / 3.5 `format` quirk fallback: 1-shot retry without `format` if empty, `{}`, or missing `slides`
+      if (!parsed) {
+        console.warn(
+          `[Xslide] Model "${selectedDescriptor.name}" returned empty/unwrapped JSON under strict format schema; retrying once without format. Raw preview: ${firstRawContent.slice(0, 250)}`
+        );
+
+        const retryCall = await callXslideOllamaJson(
+          safeHost.host,
+          selectedDescriptor,
+          hardware,
+          `${initialPrompt.system}\n\n${XSLIDE_RAW_JSON_REMINDER}`,
+          `${initialPrompt.user}\n\n${XSLIDE_RAW_JSON_REMINDER}`,
+          safeKeepAlive,
+          { formatSchema: null, temperature: 0.2 }
+        );
+
+        if (retryCall.ok === false && retryCall.kind !== 'empty') {
+          if (retryCall.kind === 'offline') {
+            const aiClient = getAiClient();
+            if (aiClient) {
+              const fallbackResult = await generateSlideDeck(
+                {
+                  topic: cleanTopic,
+                  slideCount: safeSlideCount,
+                  audience: safeAudience,
+                  themeId: safeThemeId,
+                  contextNotes: safeNotes,
+                  includeMemory: safeIncludeMemory,
+                  memory: safeMemory,
+                  modelName,
+                  ollamaHost: 'http://127.0.0.1:1',
+                  keepAliveMinutes: safeKeepAlive
+                },
+                aiClient
+              );
+              res.json(fallbackResult);
+              return;
+            }
+          }
+          res.status(retryCall.statusCode).json({ error: retryCall.error });
+          return;
+        }
+
+        const retryRaw = retryCall.ok ? retryCall.rawContent : retryCall.rawContent || '';
+        parsed = unwrapXslideDeckPayload(retryRaw, cleanTopic);
+      }
+
+      if (!parsed || !Array.isArray(parsed.slides) || parsed.slides.length === 0) {
         res.status(502).json({
           error: `Model "${selectedDescriptor.name}" returned invalid JSON (missing "slides" array).`
         });
@@ -1911,22 +2197,26 @@ async function startServer() {
           count,
           check.issues
         );
-        const retryCall = await callXslideOllamaJson(
+        const polishCall = await callXslideOllamaJson(
           safeHost.host,
           selectedDescriptor,
           hardware,
           retryPrompt.system,
           retryPrompt.user,
-          safeKeepAlive
+          safeKeepAlive,
+          { formatSchema: XSLIDE_DECK_JSON_SCHEMA, temperature: 0.2 }
         );
-        if (retryCall.ok && Array.isArray(retryCall.data?.slides) && retryCall.data.slides.length > 0) {
-          const retryCheck = validateDeckJson(retryCall.data, count);
-          if (
-            retryCheck.valid ||
-            Math.abs(retryCall.data.slides.length - count) < Math.abs(parsed.slides.length - count) ||
-            retryCheck.issues.length < check.issues.length
-          ) {
-            parsed = retryCall.data;
+        if (polishCall.ok) {
+          const polished = unwrapXslideDeckPayload(polishCall.rawContent, cleanTopic);
+          if (polished && polished.slides.length > 0) {
+            const polishCheck = validateDeckJson(polished, count);
+            if (
+              polishCheck.valid ||
+              Math.abs(polished.slides.length - count) < Math.abs(parsed.slides.length - count) ||
+              polishCheck.issues.length < check.issues.length
+            ) {
+              parsed = polished;
+            }
           }
         }
       }
@@ -2099,17 +2389,18 @@ Return ONLY valid JSON:
         2
       );
 
-      const call = await callXslideOllamaJson(
+      const firstSlideCall = await callXslideOllamaJson(
         safeHost.host,
         selectedDescriptor,
         hardware,
         system,
         user,
-        safeKeepAlive
+        safeKeepAlive,
+        { formatSchema: XSLIDE_ITEM_JSON_SCHEMA, temperature: 0.3 }
       );
 
-      if (call.ok === false) {
-        if (call.kind === 'offline') {
+      if (firstSlideCall.ok === false && firstSlideCall.kind !== 'empty') {
+        if (firstSlideCall.kind === 'offline') {
           const aiClient = getAiClient();
           if (aiClient) {
             const fallbackResult = await regenerateSingleSlide(
@@ -2132,18 +2423,47 @@ Return ONLY valid JSON:
             return;
           }
         }
-        res.status(call.statusCode).json({ error: call.error });
+        res.status(firstSlideCall.statusCode).json({ error: firstSlideCall.error });
         return;
       }
 
-      if (typeof call.data?.title !== 'string') {
+      const firstSlideRaw = firstSlideCall.ok ? firstSlideCall.rawContent : firstSlideCall.rawContent || '';
+      let parsedSlide = unwrapXslideSingleSlidePayload(firstSlideRaw);
+
+      if (!parsedSlide) {
+        console.warn(
+          `[Xslide] Model "${selectedDescriptor.name}" returned empty/unwrapped slide JSON under strict format schema; retrying once without format. Raw preview: ${firstSlideRaw.slice(0, 250)}`
+        );
+
+        const singleReminder =
+          'Return ONLY a raw JSON object starting with {"layout": ..., "title": ..., "bullets": [...]} with no markdown fences.';
+        const retrySlideCall = await callXslideOllamaJson(
+          safeHost.host,
+          selectedDescriptor,
+          hardware,
+          `${system}\n\n${singleReminder}`,
+          `${user}\n\n${singleReminder}`,
+          safeKeepAlive,
+          { formatSchema: null, temperature: 0.2 }
+        );
+
+        if (retrySlideCall.ok === false && retrySlideCall.kind !== 'empty') {
+          res.status(retrySlideCall.statusCode).json({ error: retrySlideCall.error });
+          return;
+        }
+
+        const retrySlideRaw = retrySlideCall.ok ? retrySlideCall.rawContent : retrySlideCall.rawContent || '';
+        parsedSlide = unwrapXslideSingleSlidePayload(retrySlideRaw);
+      }
+
+      if (!parsedSlide) {
         res.status(502).json({
           error: `Model "${selectedDescriptor.name}" returned invalid JSON for slide refinement.`
         });
         return;
       }
 
-      const normalized = normalizeSlideItem(call.data, Number(slideIndex) || 0, topic);
+      const normalized = normalizeSlideItem(parsedSlide, Number(slideIndex) || 0, topic);
       normalized.id = slide.id;
       normalized.image = slide.image || null;
 
