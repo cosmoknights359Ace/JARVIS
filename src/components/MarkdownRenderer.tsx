@@ -1,12 +1,22 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { Copy, Check } from 'lucide-react';
+import katex from 'katex';
 import {
   splitMarkdownFences,
+  splitMathBlocks,
   tokenizeCodeLine,
   parseInlineTokens,
   CodeTokenKind,
   InlineToken
 } from '../utils/markdownParser';
+
+function renderKatexHtml(tex: string, displayMode: boolean): string {
+  return katex.renderToString(tex, {
+    displayMode,
+    throwOnError: false,
+    strict: false
+  });
+}
 
 interface MarkdownRendererProps {
   content: string;
@@ -54,6 +64,22 @@ function renderInlineNodes(tokens: InlineToken[], keyPrefix: string): React.Reac
             {tok.text}
           </code>
         );
+      case 'math':
+        if (tok.displayMode) {
+          return (
+            <span
+              key={key}
+              className="block my-2 overflow-x-auto"
+              dangerouslySetInnerHTML={{ __html: renderKatexHtml(tok.tex, true) }}
+            />
+          );
+        }
+        return (
+          <span
+            key={key}
+            dangerouslySetInnerHTML={{ __html: renderKatexHtml(tok.tex, false) }}
+          />
+        );
       case 'link':
         return (
           <a
@@ -88,8 +114,12 @@ function renderInlineNodes(tokens: InlineToken[], keyPrefix: string): React.Reac
   });
 }
 
-function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
-  return renderInlineNodes(parseInlineTokens(text), keyPrefix);
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  enableMath = false
+): React.ReactNode[] {
+  return renderInlineNodes(parseInlineTokens(text, 4, { enableMath }), keyPrefix);
 }
 
 function splitTableCells(line: string): string[] {
@@ -104,7 +134,11 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
-function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.ReactNode[] {
+function renderMarkdownBlocks(
+  blockText: string,
+  keyPrefix: string,
+  enableMath = false
+): React.ReactNode[] {
   const lines = blockText.split('\n');
   const elements: React.ReactNode[] = [];
   let i = 0;
@@ -129,7 +163,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const headingContent = renderInline(headingMatch[2], `${keyPrefix}-h-${i}`);
+      const headingContent = renderInline(headingMatch[2], `${keyPrefix}-h-${i}`, enableMath);
       if (level === 1) {
         elements.push(
           <h1
@@ -185,7 +219,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
                     key={hIdx}
                     className="px-3.5 py-2.5 font-display font-semibold text-zinc-200 whitespace-nowrap"
                   >
-                    {renderInline(h, `${keyPrefix}-th-${i}-${hIdx}`)}
+                    {renderInline(h, `${keyPrefix}-th-${i}-${hIdx}`, enableMath)}
                   </th>
                 ))}
               </tr>
@@ -198,7 +232,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
                       key={cIdx}
                       className="px-3.5 py-2.5 text-zinc-300 align-top tabular-nums"
                     >
-                      {renderInline(row[cIdx] ?? '', `${keyPrefix}-td-${i}-${rIdx}-${cIdx}`)}
+                      {renderInline(row[cIdx] ?? '', `${keyPrefix}-td-${i}-${rIdx}-${cIdx}`, enableMath)}
                     </td>
                   ))}
                 </tr>
@@ -223,7 +257,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
           className="my-2.5 px-3.5 py-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 text-sm text-zinc-300 leading-relaxed space-y-1"
         >
           {quoteLines.map((qLine, qIdx) => (
-            <p key={qIdx}>{renderInline(qLine, `${keyPrefix}-bq-${i}-${qIdx}`)}</p>
+            <p key={qIdx}>{renderInline(qLine, `${keyPrefix}-bq-${i}-${qIdx}`, enableMath)}</p>
           ))}
         </blockquote>
       );
@@ -250,7 +284,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
               key={idx}
               style={item.indent >= 2 ? { marginLeft: `${Math.min(item.indent * 6, 24)}px` } : undefined}
             >
-              {renderInline(item.text, `${keyPrefix}-ul-${i}-${idx}`)}
+              {renderInline(item.text, `${keyPrefix}-ul-${i}-${idx}`, enableMath)}
             </li>
           ))}
         </ul>
@@ -272,7 +306,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
           className="my-2 space-y-1.5 pl-5 list-decimal marker:text-orange-400 marker:font-mono marker:text-xs text-sm text-zinc-200 leading-relaxed"
         >
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, `${keyPrefix}-ol-${i}-${idx}`)}</li>
+            <li key={idx}>{renderInline(item, `${keyPrefix}-ol-${i}-${idx}`, enableMath)}</li>
           ))}
         </ol>
       );
@@ -300,7 +334,7 @@ function renderMarkdownBlocks(blockText: string, keyPrefix: string): React.React
         {paraLines.map((pLine, pIdx) => (
           <React.Fragment key={pIdx}>
             {pIdx > 0 && <br />}
-            {renderInline(pLine, `${keyPrefix}-p-${i}-${pIdx}`)}
+            {renderInline(pLine, `${keyPrefix}-p-${i}-${pIdx}`, enableMath)}
           </React.Fragment>
         ))}
       </p>
@@ -394,9 +428,31 @@ const MarkdownRendererInner: React.FC<MarkdownRendererProps> = ({
           );
         }
 
+        // Defer KaTeX parsing while streaming so 60 FPS throughput & unclosed delimiters stay safe
+        if (isStreaming) {
+          return (
+            <div key={`${messageId}-md-${idx}`} className="space-y-2">
+              {renderMarkdownBlocks(seg.content, `${messageId}-${idx}`, false)}
+            </div>
+          );
+        }
+
+        const proseBlocks = splitMathBlocks(seg.content);
         return (
           <div key={`${messageId}-md-${idx}`} className="space-y-2">
-            {renderMarkdownBlocks(seg.content, `${messageId}-${idx}`)}
+            {proseBlocks.map((block, bIdx) =>
+              block.type === 'math' ? (
+                <div
+                  key={`${messageId}-${idx}-math-${bIdx}`}
+                  className="my-2.5 overflow-x-auto"
+                  dangerouslySetInnerHTML={{ __html: renderKatexHtml(block.tex, true) }}
+                />
+              ) : (
+                <React.Fragment key={`${messageId}-${idx}-b-${bIdx}`}>
+                  {renderMarkdownBlocks(block.content, `${messageId}-${idx}-${bIdx}`, true)}
+                </React.Fragment>
+              )
+            )}
           </div>
         );
       })}

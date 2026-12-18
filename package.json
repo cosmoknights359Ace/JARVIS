@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "tsx server.ts",
+    "start": "node server.ts",
     "verify:copyright": "node scripts/verify-attribution.mjs",
     "build": "node scripts/verify-attribution.mjs && tsc && vite build",
     "lint": "tsc --noEmit",
@@ -14,9 +14,11 @@
   "dependencies": {
     "@google/genai": "^2.30.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/katex": "^0.16.8",
     "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "jszip": "^3.10.2",
+    "katex": "^0.19.1",
     "lucide-react": "^1.16.0",
     "pptxgenjs": "^4.0.1",
     "react": "^19.0.0",

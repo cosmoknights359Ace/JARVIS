@@ -464,6 +464,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [editingText, setEditingText] = useState('');
   const [quickMemKey, setQuickMemKey] = useState('');
   const [quickMemVal, setQuickMemVal] = useState('');
+  const [confirmClearMemory, setConfirmClearMemory] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [ollamaBannerDismissed, setOllamaBannerDismissed] = useState(false);
@@ -1429,7 +1430,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   Active Memory Bank
                 </h3>
                 <p className="text-[11px] text-zinc-500 mt-0.5">
-                  Persisted facts injected into your assistant context.
+                  Passive reference facts used only when relevant.
                 </p>
               </div>
               <button
@@ -1476,40 +1477,80 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   No memories stored yet.
                 </div>
               ) : (
-                Object.entries(memory).map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div
-                        className="font-mono font-medium text-orange-400 break-words"
-                        title={k}
-                      >
-                        {k}
+                <>
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-zinc-900/40">
+                    <span className="text-[11px] font-mono text-zinc-400 tabular-nums">
+                      Saved ({Object.keys(memory).length})
+                    </span>
+                    {confirmClearMemory ? (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="text-zinc-400">Clear all?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sfx.playClick();
+                            onUpdateMemory({});
+                            setConfirmClearMemory(false);
+                          }}
+                          className="text-rose-400 hover:text-rose-300 font-semibold transition-colors"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearMemory(false)}
+                          className="text-zinc-400 hover:text-zinc-200 transition-colors"
+                        >
+                          Cancel
+                        </button>
                       </div>
-                      <div
-                        className="text-zinc-400 mt-0.5 leading-relaxed break-words line-clamp-3"
-                        title={v}
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearMemory(true)}
+                        className="text-[11px] text-zinc-500 hover:text-rose-400 transition-colors flex items-center gap-1"
+                        title="Clear all saved memory facts"
                       >
-                        {v}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next = { ...memory };
-                        delete next[k];
-                        onUpdateMemory(next);
-                      }}
-                      className="text-zinc-600 hover:text-rose-400 p-1 -mt-0.5 transition-colors shrink-0"
-                      title="Delete memory"
-                      aria-label={`Delete ${k}`}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                        <Trash2 size={11} />
+                        <span>Clear All</span>
+                      </button>
+                    )}
                   </div>
-                ))
+                  {Object.entries(memory).map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div
+                          className="font-mono font-medium text-orange-400 break-words"
+                          title={k}
+                        >
+                          {k}
+                        </div>
+                        <div
+                          className="text-zinc-400 mt-0.5 leading-relaxed break-words line-clamp-3"
+                          title={v}
+                        >
+                          {v}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...memory };
+                          delete next[k];
+                          onUpdateMemory(next);
+                        }}
+                        className="text-zinc-600 hover:text-rose-400 p-1 -mt-0.5 transition-colors shrink-0"
+                        title="Delete memory"
+                        aria-label={`Delete ${k}`}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </>
               )}
             </div>
 

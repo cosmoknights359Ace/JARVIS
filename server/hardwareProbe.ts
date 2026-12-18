@@ -12,7 +12,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import {
   buildHardwareProfile,
-  HardwareProfile,
+  type HardwareProfile,
   roundGb
 } from '../src/utils/hardwareTier.ts';
 

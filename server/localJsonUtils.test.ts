@@ -4,6 +4,8 @@ import {
   extractJsonPayload,
   isMissingFieldAnswer,
   resolveAvailableOllamaModel,
+  buildPassiveChatSystemInstruction,
+  MEMORY_PASSIVE_GUIDANCE,
   DEFAULT_STUDIO_MODEL
 } from './localJsonUtils';
 
@@ -87,4 +89,25 @@ test('resolveAvailableOllamaModel routes Xslide & auto through Qwen 3/3.5 and ex
     'qwen2.5-coder:3b'
   );
   assert.equal(resolveAvailableOllamaModel(DEFAULT_STUDIO_MODEL, [], 'qwen3:4b'), 'qwen3:4b');
+});
+
+test('buildPassiveChatSystemInstruction enforces passive background reference framing for memory facts', () => {
+  const fromMemory = buildPassiveChatSystemInstruction(undefined, {
+    project_codename: 'Apollo',
+    interface_theme: 'Obsidian & Orange'
+  });
+  assert.ok(fromMemory.includes(MEMORY_PASSIVE_GUIDANCE));
+  assert.ok(fromMemory.includes('- project_codename: Apollo'));
+
+  const legacyPrompt = buildPassiveChatSystemInstruction(
+    'You are J.A.R.V.I.S.\n\nUser memory:\ncodename: Helios'
+  );
+  assert.ok(legacyPrompt.includes(MEMORY_PASSIVE_GUIDANCE));
+  assert.ok(legacyPrompt.includes('codename: Helios'));
+
+  // Does not duplicate guidance when already framed
+  const alreadyFramed = buildPassiveChatSystemInstruction(fromMemory, {
+    project_codename: 'Apollo'
+  });
+  assert.equal(alreadyFramed.split(MEMORY_PASSIVE_GUIDANCE).length - 1, 1);
 });

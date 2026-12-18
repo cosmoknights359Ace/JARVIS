@@ -9,9 +9,9 @@
  */
 
 import {
-  HardwareProfile,
+  type HardwareProfile,
   isEmbeddingOrNonChatModel,
-  ModelDescriptor,
+  type ModelDescriptor,
   selectBestModelForTier
 } from '../src/utils/hardwareTier.ts';
 import { stripThinkTags } from '../src/utils/thinkTagParser.ts';
@@ -218,4 +218,52 @@ export function resolveAvailableOllamaModel(
     allowUnfitFallback: true
   });
   return tierPick || installedNames[0] || requested;
+}
+
+export const MEMORY_PASSIVE_GUIDANCE =
+  "The saved user facts below are passive background reference ONLY. Use them ONLY when the user's current prompt directly asks about or depends on them. Never insert saved project names, codenames, or unrelated facts into headings, titles, or general answers.";
+
+/**
+ * Ensures any memory bank facts passed via `systemInstruction` or `memory`
+ * are strictly framed as passive background reference so small local models
+ * (e.g. qwen3.5:2b, qwen3:4b) do not leak saved project names or themes into
+ * unrelated headings, titles, or general responses.
+ */
+export function buildPassiveChatSystemInstruction(
+  systemInstruction?: unknown,
+  memory?: unknown
+): string {
+  const base =
+    typeof systemInstruction === 'string' && systemInstruction.trim()
+      ? systemInstruction.trim()
+      : 'You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.';
+
+  const memEntries =
+    memory && typeof memory === 'object' && !Array.isArray(memory)
+      ? Object.entries(memory as Record<string, unknown>).filter(
+          ([k, v]) => k.trim().length > 0 && v !== undefined && v !== null && String(v).trim().length > 0
+        )
+      : [];
+
+  let framed = base;
+
+  // If a caller injected raw "User memory:" without passive guidance, wrap it cleanly
+  if (/User memory:/i.test(framed) && !framed.includes('passive background reference ONLY')) {
+    framed = framed.replace(
+      /User memory:/i,
+      `${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):`
+    );
+  }
+
+  // If structured memory entries were sent alongside systemInstruction without already being embedded
+  if (
+    memEntries.length > 0 &&
+    !framed.includes('Saved user facts (passive reference):') &&
+    !framed.includes('passive background reference ONLY')
+  ) {
+    const formattedFacts = memEntries.map(([k, v]) => `- ${k.trim()}: ${String(v).trim()}`).join('\n');
+    framed = `${framed}\n\n${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):\n${formattedFacts}`;
+  }
+
+  return framed;
 }

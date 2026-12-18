@@ -10,7 +10,10 @@ import {
   searchWebImages,
   exportDeckToPptx
 } from './server/slidesEngine.ts';
-import { resolveAvailableOllamaModel } from './server/localJsonUtils.ts';
+import {
+  buildPassiveChatSystemInstruction,
+  resolveAvailableOllamaModel
+} from './server/localJsonUtils.ts';
 import {
   consumeOllamaNdjson,
   pickWarmUpModel,
@@ -21,7 +24,7 @@ import {
   getCachedHardwareProfile
 } from './server/hardwareProbe.ts';
 import {
-  HardwareProfile,
+  type HardwareProfile,
   formatHardwareReadout,
   getModelFitBadge,
   isEmbeddingOrNonChatModel,
@@ -645,6 +648,7 @@ async function startServer() {
         prompt,
         history = [],
         systemInstruction,
+        memory,
         temperature = 0.7,
         modelName = 'auto',
         ollamaHost = 'http://127.0.0.1:11434',
@@ -653,6 +657,11 @@ async function startServer() {
         think = false,
         images
       } = req.body || {};
+
+      const effectiveSystemInstruction = buildPassiveChatSystemInstruction(
+        systemInstruction,
+        memory
+      );
 
       if (!prompt || typeof prompt !== 'string') {
         res.status(400).json({ error: 'Prompt is required' });
@@ -780,9 +789,7 @@ async function startServer() {
           const ollamaMessages = [
             {
               role: 'system',
-              content:
-                systemInstruction ||
-                'You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.'
+              content: effectiveSystemInstruction
             },
             ...(Array.isArray(history)
               ? history.slice(-6).map((m: any) => ({
@@ -1034,7 +1041,7 @@ async function startServer() {
         contents,
         config: {
           systemInstruction:
-            (systemInstruction ? `${systemInstruction}\n\n` : '') +
+            `${effectiveSystemInstruction}\n\n` +
             `You are J.A.R.V.I.S (preferred route: ${modelName}), a sharp, concise, and technically accurate personal AI assistant. Answer the user request directly using clear Markdown formatting (headings, lists, tables, and language-tagged fenced code blocks when helpful). When asked for code in a specific language, provide complete, working code in that exact language.`
         }
       });

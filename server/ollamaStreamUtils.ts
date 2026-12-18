@@ -9,8 +9,8 @@
  */
 
 import {
-  HardwareProfile,
-  ModelDescriptor,
+  type HardwareProfile,
+  type ModelDescriptor,
   resolveModelParamsB,
   resolveTierNumCtx,
   selectBestModelForTier

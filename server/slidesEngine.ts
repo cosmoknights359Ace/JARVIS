@@ -36,7 +36,7 @@ import {
 import { resolveOllamaNumCtx } from './ollamaStreamUtils.ts';
 import { resolveSafeOllamaHost } from './modelManagerUtils.ts';
 import { getCachedHardwareProfile } from './hardwareProbe.ts';
-import { ModelMetadataInput } from '../src/utils/hardwareTier.ts';
+import type { ModelMetadataInput } from '../src/utils/hardwareTier.ts';
 
 const PptxGenJS: any = (PptxGenJSModule as any).default || PptxGenJSModule;
 

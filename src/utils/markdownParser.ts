@@ -18,13 +18,22 @@ export interface CodeToken {
   value: string;
 }
 
+export type MarkdownBlockSegment =
+  | { type: 'markdown'; content: string }
+  | { type: 'math'; tex: string };
+
 export type InlineToken =
   | { type: 'text'; text: string }
   | { type: 'code'; text: string }
+  | { type: 'math'; tex: string; displayMode: boolean }
   | { type: 'link'; label: string; href: string }
   | { type: 'bold'; children: InlineToken[] }
   | { type: 'italic'; children: InlineToken[] }
   | { type: 'strike'; children: InlineToken[] };
+
+export interface ParseInlineOptions {
+  enableMath?: boolean;
+}
 
 const CODE_KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'default',
@@ -275,17 +284,279 @@ export function tokenizeCodeLine(line: string, lang: string): CodeToken[] {
   return tokens;
 }
 
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+function isWhitespaceChar(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function isAsciiDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+
+function findInlineCodeEnd(text: string, openIndex: number): number {
+  let tickLen = 0;
+  while (openIndex + tickLen < text.length && text[openIndex + tickLen] === '`') {
+    tickLen++;
+  }
+  const needle = '`'.repeat(tickLen);
+  let pos = openIndex + tickLen;
+  while (pos < text.length) {
+    const idx = text.indexOf(needle, pos);
+    if (idx === -1) return -1;
+    // Ensure exact backtick run length match
+    const beforeOk = idx === 0 || text[idx - 1] !== '`';
+    const afterOk = idx + tickLen >= text.length || text[idx + tickLen] !== '`';
+    if (beforeOk && afterOk) {
+      return idx + tickLen;
+    }
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+/**
+ * Normalizes Qwen / LaTeX delimiters outside inline code spans:
+ * - `\[ ... \]` -> `$$ ... $$`
+ * - `\( ... \)` -> `$...$` (trimmed so `$ E = mc^2 $` is not rejected by space guards)
+ * Leaves unclosed delimiters and inline code `` `...` `` untouched.
+ */
+export function normalizeLatexDelimiters(prose: string): string {
+  if (!prose || (!prose.includes('\\[') && !prose.includes('\\('))) {
+    return prose;
+  }
+
+  let out = '';
+  let i = 0;
+
+  while (i < prose.length) {
+    const ch = prose[i];
+
+    // Preserve inline code spans verbatim
+    if (ch === '`' && !isEscapedAt(prose, i)) {
+      const codeEnd = findInlineCodeEnd(prose, i);
+      if (codeEnd !== -1) {
+        out += prose.slice(i, codeEnd);
+        i = codeEnd;
+        continue;
+      }
+    }
+
+    // Block math: \[ ... \]
+    if (ch === '\\' && prose[i + 1] === '[' && !isEscapedAt(prose, i)) {
+      let j = i + 2;
+      let closeIdx = -1;
+      while (j < prose.length - 1) {
+        if (prose[j] === '`' && !isEscapedAt(prose, j)) {
+          const codeEnd = findInlineCodeEnd(prose, j);
+          if (codeEnd !== -1) {
+            j = codeEnd;
+            continue;
+          }
+        }
+        if (prose[j] === '\\' && prose[j + 1] === ']' && !isEscapedAt(prose, j)) {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+
+      if (closeIdx !== -1) {
+        const inner = prose.slice(i + 2, closeIdx);
+        if (inner.trim().length > 0) {
+          out += `$$${inner}$$`;
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // Inline math: \( ... \)
+    if (ch === '\\' && prose[i + 1] === '(' && !isEscapedAt(prose, i)) {
+      let j = i + 2;
+      let closeIdx = -1;
+      while (j < prose.length - 1) {
+        if (prose[j] === '\n' && prose[j + 1] === '\n') {
+          break;
+        }
+        if (prose[j] === '`' && !isEscapedAt(prose, j)) {
+          const codeEnd = findInlineCodeEnd(prose, j);
+          if (codeEnd !== -1) {
+            j = codeEnd;
+            continue;
+          }
+        }
+        if (prose[j] === '\\' && prose[j + 1] === ')' && !isEscapedAt(prose, j)) {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+
+      if (closeIdx !== -1) {
+        const inner = prose.slice(i + 2, closeIdx).trim();
+        if (inner.length > 0 && !inner.includes('\n')) {
+          out += `$${inner}$`;
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+/**
+ * Splits a prose segment (already outside fenced code blocks) into markdown text
+ * and standalone `$$...$$` display math blocks in O(n) time.
+ * Unclosed `$$` delimiters are left as literal markdown text.
+ */
+export function splitMathBlocks(prose: string): MarkdownBlockSegment[] {
+  if (!prose) return [];
+
+  const normalized = normalizeLatexDelimiters(prose);
+  const lines = normalized.split('\n');
+  const blocks: MarkdownBlockSegment[] = [];
+  let mdLines: string[] = [];
+
+  const flushMarkdown = () => {
+    if (mdLines.length > 0) {
+      blocks.push({ type: 'markdown', content: mdLines.join('\n') });
+      mdLines = [];
+    }
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Single-line display math: $$ ... $$
+    if (
+      trimmed.startsWith('$$') &&
+      trimmed.endsWith('$$') &&
+      trimmed.length > 4 &&
+      !trimmed.slice(2, -2).includes('$$')
+    ) {
+      const tex = trimmed.slice(2, -2).trim();
+      if (tex) {
+        flushMarkdown();
+        blocks.push({ type: 'math', tex });
+        i++;
+        continue;
+      }
+    }
+
+    // Multi-line display math starting on a line with $$
+    if (trimmed.startsWith('$$')) {
+      const afterOpen = trimmed.slice(2);
+      const mathLines: string[] = [];
+      if (afterOpen.trim()) {
+        mathLines.push(afterOpen);
+      }
+
+      let foundClose = false;
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextLine = lines[j];
+        const nextTrimmed = nextLine.trim();
+        const closePos = nextTrimmed.indexOf('$$');
+        if (closePos !== -1 && nextTrimmed.slice(closePos + 2).trim() === '') {
+          const beforeClose = nextTrimmed.slice(0, closePos);
+          if (beforeClose.trim()) {
+            mathLines.push(beforeClose);
+          }
+          foundClose = true;
+          break;
+        }
+        mathLines.push(nextLine);
+        j++;
+      }
+
+      if (foundClose) {
+        const tex = mathLines.join('\n').trim();
+        if (tex) {
+          flushMarkdown();
+          blocks.push({ type: 'math', tex });
+          i = j + 1;
+          continue;
+        }
+      }
+    }
+
+    mdLines.push(line);
+    i++;
+  }
+
+  flushMarkdown();
+  return blocks;
+}
+
+/**
+ * Finds the closing `$` for inline math starting at `openIdx` (where `text[openIdx] === '$'`).
+ * Guards against currency false positives like `$50`, `$ 50`, `$50 and $100`, and `$50-$100`.
+ */
+function findInlineMathEnd(text: string, openIdx: number): number {
+  if (openIdx + 1 >= text.length) return -1;
+  const firstInner = text[openIdx + 1];
+  if (firstInner === '$' || isWhitespaceChar(firstInner)) return -1;
+
+  let j = openIdx + 1;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === '\\') {
+      j += 2;
+      continue;
+    }
+    if (ch === '$') {
+      if (text[j + 1] === '$') {
+        return -1;
+      }
+      const prevChar = text[j - 1];
+      const nextChar = j + 1 < text.length ? text[j + 1] : '';
+      // Reject closing $ preceded by whitespace (e.g. "$50 and $100") or followed by digit ("$50-$100")
+      if (isWhitespaceChar(prevChar) || (nextChar && isAsciiDigit(nextChar))) {
+        return -1;
+      }
+      const inner = text.slice(openIdx + 1, j);
+      if (inner.trim().length === 0) return -1;
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
 /**
  * Bounded, linear-time inline Markdown scanner.
  * Immune to regex catastrophic backtracking and treats math/LaTeX symbols
  * ($, ^, \) and unmatched delimiters as safe literal text.
+ * When `options.enableMath` is true, parses `$...$` and `$$...$$` safely while
+ * guarding against currency false positives ($50, $100).
  */
-export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
+export function parseInlineTokens(
+  text: string,
+  maxDepth = 4,
+  options?: ParseInlineOptions
+): InlineToken[] {
   if (!text) return [];
   if (maxDepth <= 0 || text.length > 8000) {
     return [{ type: 'text', text }];
   }
 
+  const enableMath = Boolean(options?.enableMath);
   const tokens: InlineToken[] = [];
   let i = 0;
   let plainStart = 0;
@@ -302,7 +573,14 @@ export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
     // Escaped markdown punctuation (preserve raw backslash for LaTeX/paths like \frac or C:\Users)
     if (ch === '\\' && i + 1 < text.length) {
       const next = text[i + 1];
-      if (next === '*' || next === '`' || next === '~' || next === '[' || next === ']') {
+      if (
+        next === '*' ||
+        next === '`' ||
+        next === '~' ||
+        next === '[' ||
+        next === ']' ||
+        (enableMath && next === '$')
+      ) {
         pushPlain(i);
         tokens.push({ type: 'text', text: next });
         i += 2;
@@ -322,6 +600,35 @@ export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
         i = closeIdx + 1;
         plainStart = i;
         continue;
+      }
+    }
+
+    // Inline / embedded display math when enabled (never inside code spans)
+    if (enableMath && ch === '$') {
+      if (text[i + 1] === '$') {
+        const closeIdx = text.indexOf('$$', i + 2);
+        if (closeIdx > i + 2) {
+          const inner = text.slice(i + 2, closeIdx).trim();
+          if (inner.length > 0 && !inner.includes('\n\n')) {
+            pushPlain(i);
+            tokens.push({ type: 'math', tex: inner, displayMode: true });
+            i = closeIdx + 2;
+            plainStart = i;
+            continue;
+          }
+        }
+      } else {
+        const closeIdx = findInlineMathEnd(text, i);
+        if (closeIdx > i + 1) {
+          const inner = text.slice(i + 1, closeIdx).trim();
+          if (inner.length > 0) {
+            pushPlain(i);
+            tokens.push({ type: 'math', tex: inner, displayMode: false });
+            i = closeIdx + 1;
+            plainStart = i;
+            continue;
+          }
+        }
       }
     }
 
@@ -359,7 +666,7 @@ export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
           pushPlain(i);
           tokens.push({
             type: 'bold',
-            children: parseInlineTokens(inner, maxDepth - 1)
+            children: parseInlineTokens(inner, maxDepth - 1, options)
           });
           i = closeIdx + 2;
           plainStart = i;
@@ -377,7 +684,7 @@ export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
           pushPlain(i);
           tokens.push({
             type: 'strike',
-            children: parseInlineTokens(inner, maxDepth - 1)
+            children: parseInlineTokens(inner, maxDepth - 1, options)
           });
           i = closeIdx + 2;
           plainStart = i;
@@ -395,7 +702,7 @@ export function parseInlineTokens(text: string, maxDepth = 4): InlineToken[] {
           pushPlain(i);
           tokens.push({
             type: 'italic',
-            children: parseInlineTokens(inner, maxDepth - 1)
+            children: parseInlineTokens(inner, maxDepth - 1, options)
           });
           i = closeIdx + 1;
           plainStart = i;

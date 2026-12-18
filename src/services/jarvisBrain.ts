@@ -477,14 +477,19 @@ export async function fetchSystemHardware(): Promise<HardwareProfile | null> {
   return null;
 }
 
+export const MEMORY_PASSIVE_GUIDANCE =
+  "The saved user facts below are passive background reference ONLY. Use them ONLY when the user's current prompt directly asks about or depends on them. Never insert saved project names, codenames, or unrelated facts into headings, titles, or general answers.";
+
 export function buildSystemPrompt(memory: MemoryStore): string {
   const memKeys = Object.keys(memory);
-  const memoryText =
+  const memorySection =
     memKeys.length === 0
-      ? '(no memories stored yet)'
-      : memKeys.map((k) => `${k}: ${memory[k]}`).join('\n');
+      ? ''
+      : `\n\n${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):\n${memKeys
+          .map((k) => `- ${k}: ${memory[k]}`)
+          .join('\n')}`;
 
-  return `You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.\n\nUser memory:\n${memoryText}\n\nRespond clearly using clean Markdown (headings, lists, tables, and language-tagged code fences when appropriate).`;
+  return `You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.${memorySection}\n\nRespond clearly using clean Markdown (headings, lists, tables, and language-tagged code fences when appropriate).`;
 }
 
 export async function probeLocalOllama(host: string): Promise<HealthProbeResult> {
