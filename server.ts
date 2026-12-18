@@ -16,9 +16,10 @@ import {
 } from './server/localJsonUtils.ts';
 import {
   applyConciseThinkingHint,
+  buildOllamaChatOptions,
   consumeOllamaNdjson,
+  isQwen35Model,
   pickWarmUpModel,
-  resolveChatNumPredict,
   resolveChatOllamaNumCtx
 } from './server/ollamaStreamUtils.ts';
 import {
@@ -657,18 +658,20 @@ async function startServer() {
         keepAliveMinutes = 30,
         maxTokens = 2048,
         think = false,
+        format,
         images
       } = req.body || {};
-
-      const effectiveSystemInstruction = buildPassiveChatSystemInstruction(
-        systemInstruction,
-        memory
-      );
 
       if (!prompt || typeof prompt !== 'string') {
         res.status(400).json({ error: 'Prompt is required' });
         return;
       }
+
+      const effectiveSystemInstruction = buildPassiveChatSystemInstruction(
+        systemInstruction,
+        memory,
+        prompt
+      );
 
       const attachedImages: string[] = Array.isArray(images)
         ? images.filter((img: any) => typeof img === 'string' && img.trim().length > 0)
@@ -793,7 +796,20 @@ async function startServer() {
             selectedDescriptor,
             enableThinking
           );
-          const effectiveNumPredict = resolveChatNumPredict(maxTokens, enableThinking);
+          const isJsonRequest =
+            format === 'json' ||
+            (Boolean(format) && typeof format === 'object') ||
+            /\b(?:json|json\s+schema|json\s+object|json\s+array)\b/i.test(lowerPrompt);
+          const ollamaOptions = buildOllamaChatOptions({
+            model: selectedDescriptor,
+            thinkEnabled: enableThinking,
+            requestedTemperature: temperature,
+            requestedMaxTokens: maxTokens,
+            hardware,
+            isCoding: isCodingPrompt,
+            isJson: isJsonRequest,
+            hasImages
+          });
 
           const ollamaMessages = [
             {
@@ -819,11 +835,7 @@ async function startServer() {
               stream: true,
               think: enableThinking,
               keep_alive: `${keepAliveMinutes}m`,
-              options: {
-                temperature: Number(temperature) || 0.7,
-                num_ctx: resolveChatOllamaNumCtx(selectedDescriptor, hardware),
-                num_predict: effectiveNumPredict
-              }
+              options: ollamaOptions
             }),
             signal: ollamaAbort.signal
           });
@@ -1159,6 +1171,15 @@ async function startServer() {
 
             const ctrl = new AbortController();
             const tId = setTimeout(() => ctrl.abort(), 45000);
+            const visionOptions = isQwen35Model(effectiveVisionModel)
+              ? {
+                  temperature: 0.7,
+                  top_p: 0.8,
+                  top_k: 20,
+                  presence_penalty: 0,
+                  repeat_penalty: 1.0
+                }
+              : undefined;
             const ollamaRes = await fetch(`${cleanHost}/api/chat`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -1166,7 +1187,8 @@ async function startServer() {
                 model: effectiveVisionModel,
                 messages: [{ role: 'user', content: prompt, images: [imageBase64] }],
                 stream: false,
-                think: false
+                think: false,
+                ...(visionOptions ? { options: visionOptions } : {})
               }),
               signal: ctrl.signal
             });

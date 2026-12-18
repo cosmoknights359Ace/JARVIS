@@ -5,6 +5,7 @@ import {
   isMissingFieldAnswer,
   resolveAvailableOllamaModel,
   buildPassiveChatSystemInstruction,
+  selectRelevantMemoryEntries,
   MEMORY_PASSIVE_GUIDANCE,
   DEFAULT_STUDIO_MODEL
 } from './localJsonUtils';
@@ -105,9 +106,47 @@ test('buildPassiveChatSystemInstruction enforces passive background reference fr
   assert.ok(legacyPrompt.includes(MEMORY_PASSIVE_GUIDANCE));
   assert.ok(legacyPrompt.includes('codename: Helios'));
 
-  // Does not duplicate guidance when already framed
+  // Legacy buildPassiveChatSystemInstruction without prompt still preserves memory
   const alreadyFramed = buildPassiveChatSystemInstruction(fromMemory, {
     project_codename: 'Apollo'
   });
   assert.equal(alreadyFramed.split(MEMORY_PASSIVE_GUIDANCE).length - 1, 1);
+
+  // Standalone math / coding / vision queries omit Memory Bank completely (even if pre-embedded)
+  const mathSystem = buildPassiveChatSystemInstruction(fromMemory, undefined, 'Solve 2x^2 - 8 = 0');
+  assert.equal(mathSystem.includes('Apollo'), false);
+  assert.equal(mathSystem.includes(MEMORY_PASSIVE_GUIDANCE), false);
+
+  const codeSystem = buildPassiveChatSystemInstruction(
+    fromMemory,
+    { project_codename: 'Aegis-9', interface_theme: 'Obsidian & Orange' },
+    'Write a Python binary search function'
+  );
+  assert.equal(codeSystem.includes('Aegis-9'), false);
+  assert.equal(codeSystem.includes('Obsidian & Orange'), false);
+
+  // Matching value token injects ONLY the matching entry
+  const partialMatch = buildPassiveChatSystemInstruction(
+    undefined,
+    { project_codename: 'Aegis-9', gpu_spec: 'RTX 4070' },
+    'Summarize the Aegis-9 architecture'
+  );
+  assert.equal(partialMatch.includes('Aegis-9'), true);
+  assert.equal(partialMatch.includes('RTX 4070'), false);
+
+  // Explicit personal / recall intent injects all entries
+  const recallMatch = buildPassiveChatSystemInstruction(
+    undefined,
+    { project_codename: 'Aegis-9', gpu_spec: 'RTX 4070' },
+    'What is my current setup and project?'
+  );
+  assert.equal(recallMatch.includes('Aegis-9'), true);
+  assert.equal(recallMatch.includes('RTX 4070'), true);
+
+  // Stopword / substring sanity check ("some" must not trigger "me")
+  assert.deepEqual(
+    selectRelevantMemoryEntries([['codename', 'Aegis-9']], 'Explain some properties of prime numbers'),
+    []
+  );
 });
+

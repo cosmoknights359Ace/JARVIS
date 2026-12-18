@@ -11,6 +11,7 @@
 import {
   type HardwareProfile,
   type ModelDescriptor,
+  isCoderModelName,
   resolveModelParamsB,
   resolveTierNumCtx,
   selectBestModelForTier
@@ -134,20 +135,28 @@ export function pickWarmUpModel(
 }
 
 export const THINKING_MIN_NUM_PREDICT = 3072;
+export const QWEN35_THINKING_MIN_NUM_PREDICT = 3584;
+export const QWEN35_SMALL_THINKING_MIN_NUM_CTX = 6144;
 export const DEFAULT_CHAT_MAX_TOKENS = 2048;
 
 export const CONCISE_THINKING_HINT =
   'Keep your internal reasoning brief and concise, and move quickly to the final answer.';
 
+export function isQwen35Model(model: ModelDescriptor): boolean {
+  const name = typeof model === 'string' ? model : model?.name || '';
+  return /qwen3\.5/i.test(name);
+}
+
 /**
  * Computes Ollama `options.num_predict` for `/api/chat`.
  * Because Ollama counts `message.thinking` tokens against `num_predict`,
  * any active `think: true` request enforces a floor of at least 3072 tokens
- * so internal reasoning does not starve the visible answer.
+ * (or 3584 tokens for Qwen 3.5) so internal reasoning does not starve the visible answer.
  */
 export function resolveChatNumPredict(
   requestedMaxTokens: unknown,
-  thinkEnabled: boolean
+  thinkEnabled: boolean,
+  model?: ModelDescriptor
 ): number {
   const num = Number(requestedMaxTokens);
   if (num === -1) {
@@ -155,9 +164,119 @@ export function resolveChatNumPredict(
   }
   const parsed = Number.isFinite(num) && num > 0 ? Math.round(num) : DEFAULT_CHAT_MAX_TOKENS;
   if (thinkEnabled) {
-    return Math.max(parsed, THINKING_MIN_NUM_PREDICT);
+    const floor =
+      model && isQwen35Model(model) ? QWEN35_THINKING_MIN_NUM_PREDICT : THINKING_MIN_NUM_PREDICT;
+    return Math.max(parsed, floor);
   }
   return parsed;
+}
+
+/**
+ * Resolves `options.num_ctx` for `/api/chat`, bumping `<= 3B` Qwen 3.5 models
+ * to at least 6144 tokens on 4 GB+ GPUs during Thinking mode so multi-part
+ * reasoning never crowds out the final answer.
+ */
+export function resolveChatOllamaNumCtxForRequest(
+  model: ModelDescriptor,
+  hardware?: HardwareProfile | null,
+  thinkEnabled = false
+): number {
+  const baseCtx = resolveTierNumCtx(model, hardware);
+  if (isQwen35Model(model) && thinkEnabled) {
+    const paramsB = resolveModelParamsB(model);
+    const vramGb = hardware?.vramGb ?? 0;
+    if (paramsB !== null && paramsB <= 3 && vramGb >= 4) {
+      return Math.max(baseCtx, QWEN35_SMALL_THINKING_MIN_NUM_CTX);
+    }
+  }
+  return baseCtx;
+}
+
+export interface OllamaChatOptions {
+  temperature: number;
+  num_ctx: number;
+  num_predict: number;
+  top_p?: number;
+  top_k?: number;
+  presence_penalty?: number;
+  repeat_penalty?: number;
+}
+
+export interface BuildOllamaChatOptionsParams {
+  model: ModelDescriptor;
+  thinkEnabled: boolean;
+  requestedTemperature?: unknown;
+  requestedMaxTokens?: unknown;
+  hardware?: HardwareProfile | null;
+  isCoding?: boolean;
+  isJson?: boolean;
+  hasImages?: boolean;
+}
+
+/**
+ * Builds `options` for Ollama `/api/chat`, applying official Qwen 3.5 sampling
+ * presets for Thinking mode, Non-Thinking mode, and Code/JSON/Vision routes
+ * (`presence_penalty: 0` on structured/media routes).
+ */
+export function buildOllamaChatOptions(params: BuildOllamaChatOptionsParams): OllamaChatOptions {
+  const parsedTemp = Number(params.requestedTemperature);
+  const userTemp = Number.isFinite(parsedTemp) && parsedTemp >= 0 ? parsedTemp : 0.7;
+  const numCtx = resolveChatOllamaNumCtxForRequest(
+    params.model,
+    params.hardware,
+    params.thinkEnabled
+  );
+  const numPredict = resolveChatNumPredict(
+    params.requestedMaxTokens,
+    params.thinkEnabled,
+    params.model
+  );
+
+  if (!isQwen35Model(params.model)) {
+    return {
+      temperature: userTemp,
+      num_ctx: numCtx,
+      num_predict: numPredict
+    };
+  }
+
+  const isStructuredOrMedia = Boolean(
+    params.isCoding || isCoderModelName(typeof params.model === 'string' ? params.model : params.model?.name || '') || params.isJson || params.hasImages
+  );
+
+  if (isStructuredOrMedia) {
+    return {
+      temperature: userTemp,
+      top_p: params.thinkEnabled ? 0.95 : 0.8,
+      top_k: 20,
+      presence_penalty: 0,
+      repeat_penalty: 1.0,
+      num_ctx: numCtx,
+      num_predict: numPredict
+    };
+  }
+
+  if (params.thinkEnabled) {
+    return {
+      temperature: Math.max(userTemp, 1.0),
+      top_p: 0.95,
+      top_k: 20,
+      presence_penalty: 1.5,
+      repeat_penalty: 1.0,
+      num_ctx: numCtx,
+      num_predict: numPredict
+    };
+  }
+
+  return {
+    temperature: userTemp,
+    top_p: 0.8,
+    top_k: 20,
+    presence_penalty: 1.5,
+    repeat_penalty: 1.0,
+    num_ctx: numCtx,
+    num_predict: numPredict
+  };
 }
 
 /**

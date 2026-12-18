@@ -223,47 +223,194 @@ export function resolveAvailableOllamaModel(
 export const MEMORY_PASSIVE_GUIDANCE =
   "The saved user facts below are passive background reference ONLY. Use them ONLY when the user's current prompt directly asks about or depends on them. Never insert saved project names, codenames, or unrelated facts into headings, titles, or general answers.";
 
+export const PERSONAL_MEMORY_INTENT_REGEX =
+  /\b(?:my|me|i'm|i\s+am|mine|myself|remember|recall|memory|memories|project|projects|setup|hardware|gpu|profile|about\s+me)\b/i;
+
+const MEMORY_MATCH_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto', 'about',
+  'your', 'you', 'are', 'was', 'were', 'will', 'can', 'has', 'have', 'had',
+  'not', 'but', 'use', 'used', 'using', 'only', 'when', 'auto', 'default',
+  'sticky', 'turn', 'turns', 'mode', 'assistant', 'user', 'system', 'jarvis',
+  'j.a.r.v.i.s', 'general', 'fast', 'model', 'models', 'interface', 'theme',
+  'value', 'note', 'notes', 'key', 'keys', 'fact', 'facts'
+]);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholeToken(haystackLower: string, tokenLower: string): boolean {
+  if (!tokenLower) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(tokenLower)}(?=$|[^a-z0-9])`, 'i');
+  return re.test(haystackLower);
+}
+
+function extractMeaningfulWords(raw: string, minLength: number): string[] {
+  const tokens = String(raw || '')
+    .toLowerCase()
+    .split(/[^a-z0-9._-]+/i)
+    .map((t) => t.replace(/^[._-]+|[._-]+$/g, '').trim())
+    .filter((t) => t.length >= minLength && !MEMORY_MATCH_STOPWORDS.has(t));
+
+  const expanded = new Set<string>();
+  for (const token of tokens) {
+    expanded.add(token);
+    if (token.includes('_') || token.includes('-')) {
+      for (const sub of token.split(/[._-]+/)) {
+        if (sub.length >= minLength && !MEMORY_MATCH_STOPWORDS.has(sub)) {
+          expanded.add(sub);
+        }
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+
 /**
- * Ensures any memory bank facts passed via `systemInstruction` or `memory`
- * are strictly framed as passive background reference so small local models
- * (e.g. qwen3.5:2b, qwen3:4b) do not leak saved project names or themes into
- * unrelated headings, titles, or general responses.
+ * Filters Memory Bank entries by relevance to `userPrompt`.
+ * - Returns all entries if `userPrompt` shows explicit personal/recall intent.
+ * - Otherwise returns only entries whose key or meaningful value token appears in `userPrompt`.
+ */
+export function selectRelevantMemoryEntries(
+  entries: Array<[string, string]>,
+  userPrompt: string
+): Array<[string, string]> {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const prompt = String(userPrompt || '').trim();
+  if (!prompt) return [];
+
+  if (PERSONAL_MEMORY_INTENT_REGEX.test(prompt)) {
+    return entries;
+  }
+
+  const lowerPrompt = prompt.toLowerCase();
+  return entries.filter(([key, val]) => {
+    const keyLower = key.trim().toLowerCase();
+    const keyPhrase = keyLower.replace(/[_-]+/g, ' ').trim();
+    if (
+      keyLower.length >= 2 &&
+      !MEMORY_MATCH_STOPWORDS.has(keyLower) &&
+      containsWholeToken(lowerPrompt, keyLower)
+    ) {
+      return true;
+    }
+    if (
+      keyPhrase.length >= 3 &&
+      !MEMORY_MATCH_STOPWORDS.has(keyPhrase) &&
+      containsWholeToken(lowerPrompt, keyPhrase)
+    ) {
+      return true;
+    }
+
+    const keyTokens = extractMeaningfulWords(key, 3);
+    if (keyTokens.some((tok) => containsWholeToken(lowerPrompt, tok))) {
+      return true;
+    }
+
+    const valTokens = extractMeaningfulWords(val, 3);
+    return valTokens.some((tok) => containsWholeToken(lowerPrompt, tok));
+  });
+}
+
+function stripAndExtractEmbeddedMemory(systemText: string): {
+  cleanedSystem: string;
+  extractedEntries: Array<[string, string]>;
+} {
+  const extractedEntries: Array<[string, string]> = [];
+  const lines = systemText.split(/\r?\n/);
+  const keptLines: string[] = [];
+
+  let inMemoryBlock = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.includes('passive background reference ONLY') || trimmed === MEMORY_PASSIVE_GUIDANCE) {
+      continue;
+    }
+
+    if (
+      /^Saved user facts \(passive reference\):$/i.test(trimmed) ||
+      /^User memory:$/i.test(trimmed)
+    ) {
+      inMemoryBlock = true;
+      continue;
+    }
+
+    if (inMemoryBlock) {
+      if (!trimmed) {
+        inMemoryBlock = false;
+        continue;
+      }
+      const entryMatch = trimmed.match(/^(?:[-*]\s+)?([^:]+?):\s*(.+)$/);
+      if (entryMatch) {
+        const k = entryMatch[1].trim();
+        const v = entryMatch[2].trim();
+        if (k && v) extractedEntries.push([k, v]);
+        continue;
+      }
+      inMemoryBlock = false;
+    }
+
+    keptLines.push(line);
+  }
+
+  const cleanedSystem = keptLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { cleanedSystem, extractedEntries };
+}
+
+/**
+ * Ensures Memory Bank facts passed via `systemInstruction` or `memory`
+ * are relevance-gated against `userPrompt` (when provided) and strictly framed
+ * as passive background reference. On standalone math, coding, vision, or JSON
+ * queries with no memory trigger, omits the Memory Bank block completely.
  */
 export function buildPassiveChatSystemInstruction(
   systemInstruction?: unknown,
-  memory?: unknown
+  memory?: unknown,
+  userPrompt?: string
 ): string {
-  const base =
+  const rawBase =
     typeof systemInstruction === 'string' && systemInstruction.trim()
       ? systemInstruction.trim()
       : 'You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.';
 
-  const memEntries =
-    memory && typeof memory === 'object' && !Array.isArray(memory)
-      ? Object.entries(memory as Record<string, unknown>).filter(
-          ([k, v]) => k.trim().length > 0 && v !== undefined && v !== null && String(v).trim().length > 0
-        )
-      : [];
+  const memMap = new Map<string, string>();
+  const { cleanedSystem, extractedEntries } = stripAndExtractEmbeddedMemory(rawBase);
 
-  let framed = base;
-
-  // If a caller injected raw "User memory:" without passive guidance, wrap it cleanly
-  if (/User memory:/i.test(framed) && !framed.includes('passive background reference ONLY')) {
-    framed = framed.replace(
-      /User memory:/i,
-      `${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):`
-    );
+  for (const [k, v] of extractedEntries) {
+    memMap.set(k, v);
   }
 
-  // If structured memory entries were sent alongside systemInstruction without already being embedded
-  if (
-    memEntries.length > 0 &&
-    !framed.includes('Saved user facts (passive reference):') &&
-    !framed.includes('passive background reference ONLY')
-  ) {
-    const formattedFacts = memEntries.map(([k, v]) => `- ${k.trim()}: ${String(v).trim()}`).join('\n');
-    framed = `${framed}\n\n${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):\n${formattedFacts}`;
+  if (memory && typeof memory === 'object' && !Array.isArray(memory)) {
+    for (const [k, v] of Object.entries(memory as Record<string, unknown>)) {
+      const cleanKey = k.trim();
+      const cleanVal = v !== undefined && v !== null ? String(v).trim() : '';
+      if (cleanKey && cleanVal) {
+        memMap.set(cleanKey, cleanVal);
+      }
+    }
   }
 
-  return framed;
+  const allEntries = Array.from(memMap.entries());
+  const selectedEntries =
+    typeof userPrompt === 'string'
+      ? selectRelevantMemoryEntries(allEntries, userPrompt)
+      : allEntries;
+
+  const base =
+    cleanedSystem ||
+    'You are J.A.R.V.I.S, a concise and technically accurate personal AI assistant.';
+
+  if (selectedEntries.length === 0) {
+    return base;
+  }
+
+  const formattedFacts = selectedEntries.map(([k, v]) => `- ${k}: ${v}`).join('\n');
+  return `${base}\n\n${MEMORY_PASSIVE_GUIDANCE}\n\nSaved user facts (passive reference):\n${formattedFacts}`;
 }
+

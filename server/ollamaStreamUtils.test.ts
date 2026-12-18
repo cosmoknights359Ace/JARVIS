@@ -5,6 +5,8 @@ import {
   isHeavyOllamaModel,
   resolveOllamaNumCtx,
   resolveChatOllamaNumCtx,
+  resolveChatOllamaNumCtxForRequest,
+  buildOllamaChatOptions,
   pickWarmUpModel,
   resolveChatNumPredict,
   applyConciseThinkingHint,
@@ -139,4 +141,100 @@ test('applyConciseThinkingHint appends brief-reasoning hint only when think is a
   assert.equal(applyConciseThinkingHint(base, 'qwen3.5:9b', true), base);
   assert.equal(applyConciseThinkingHint(base, 'deepseek-r1:14b', true), base);
 });
+
+test('buildOllamaChatOptions applies official Qwen 3.5 presets, 3584 thinking floor, and 6144 <=3B num_ctx on 4GB+ GPUs', () => {
+  const tier1 = buildHardwareProfile('Integrated / CPU', 0, 16);
+  const tier2 = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
+  const tier3 = buildHardwareProfile('NVIDIA GeForce RTX 4060', 8, 32);
+
+  // Qwen 3.5 Thinking mode (general/math)
+  const qwenThink = buildOllamaChatOptions({
+    model: 'qwen3.5:2b',
+    thinkEnabled: true,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 2048,
+    hardware: tier2
+  });
+  assert.deepEqual(qwenThink, {
+    temperature: 1.0,
+    top_p: 0.95,
+    top_k: 20,
+    presence_penalty: 1.5,
+    repeat_penalty: 1.0,
+    num_ctx: 6144,
+    num_predict: 3584
+  });
+
+  // < 4GB CPU stays at 2048 num_ctx for safety
+  assert.equal(resolveChatOllamaNumCtxForRequest('qwen3.5:2b', tier1, true), 2048);
+  // 8GB GPU keeps higher 8192 num_ctx
+  assert.equal(resolveChatOllamaNumCtxForRequest('qwen3.5:2b', tier3, true), 8192);
+  // 4B model on 4GB GPU stays at 4096
+  assert.equal(resolveChatOllamaNumCtxForRequest('qwen3.5:4b', tier2, true), 4096);
+
+  // Qwen 3.5 Non-Thinking mode (general chat)
+  const qwenFast = buildOllamaChatOptions({
+    model: 'qwen3.5:2b',
+    thinkEnabled: false,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 2048,
+    hardware: tier2
+  });
+  assert.deepEqual(qwenFast, {
+    temperature: 0.7,
+    top_p: 0.8,
+    top_k: 20,
+    presence_penalty: 1.5,
+    repeat_penalty: 1.0,
+    num_ctx: 4096,
+    num_predict: 2048
+  });
+
+  // Qwen 3.5 Code / JSON / Vision routes disable presence_penalty
+  const qwenCode = buildOllamaChatOptions({
+    model: 'qwen3.5:2b',
+    thinkEnabled: false,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 2048,
+    hardware: tier2,
+    isCoding: true
+  });
+  assert.equal(qwenCode.presence_penalty, 0);
+
+  const qwenJson = buildOllamaChatOptions({
+    model: 'qwen3.5:2b',
+    thinkEnabled: true,
+    requestedTemperature: 0.5,
+    requestedMaxTokens: 2048,
+    hardware: tier2,
+    isJson: true
+  });
+  assert.equal(qwenJson.presence_penalty, 0);
+  assert.equal(qwenJson.num_predict, 3584);
+
+  const qwenVision = buildOllamaChatOptions({
+    model: 'qwen3.5:2b',
+    thinkEnabled: false,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 2048,
+    hardware: tier2,
+    hasImages: true
+  });
+  assert.equal(qwenVision.presence_penalty, 0);
+
+  // Non-Qwen3.5 models preserve existing options without Qwen3.5 penalties
+  const qwen3 = buildOllamaChatOptions({
+    model: 'qwen3:4b',
+    thinkEnabled: true,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 1024,
+    hardware: tier2
+  });
+  assert.deepEqual(qwen3, {
+    temperature: 0.7,
+    num_ctx: 4096,
+    num_predict: 3072
+  });
+});
+
 
