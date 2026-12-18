@@ -5,7 +5,10 @@ import {
   isHeavyOllamaModel,
   resolveOllamaNumCtx,
   resolveChatOllamaNumCtx,
-  pickWarmUpModel
+  pickWarmUpModel,
+  resolveChatNumPredict,
+  applyConciseThinkingHint,
+  CONCISE_THINKING_HINT
 } from './ollamaStreamUtils';
 import { buildHardwareProfile } from '../src/utils/hardwareTier';
 
@@ -110,4 +113,30 @@ test('pickWarmUpModel prefers Qwen 3/3.5 default and highest-capability installe
   );
 });
 
+test('resolveChatNumPredict prevents thinking token starvation when think is enabled', () => {
+  assert.equal(resolveChatNumPredict(1024, true), 3072);
+  assert.equal(resolveChatNumPredict(2048, true), 3072);
+  assert.equal(resolveChatNumPredict(4096, true), 4096);
+  assert.equal(resolveChatNumPredict(undefined, true), 3072);
+  assert.equal(resolveChatNumPredict(-1, true), -1);
+
+  assert.equal(resolveChatNumPredict(1024, false), 1024);
+  assert.equal(resolveChatNumPredict(2048, false), 2048);
+  assert.equal(resolveChatNumPredict(undefined, false), 2048);
+});
+
+test('applyConciseThinkingHint appends brief-reasoning hint only when think is active on <= 4B models', () => {
+  const base = 'You are J.A.R.V.I.S.';
+  assert.equal(applyConciseThinkingHint(base, 'qwen3.5:2b', false), base);
+  assert.equal(
+    applyConciseThinkingHint(base, 'qwen3.5:2b', true),
+    `${base}\n\n${CONCISE_THINKING_HINT}`
+  );
+  assert.equal(
+    applyConciseThinkingHint(base, { name: 'qwen3:latest', parameterSize: '4.0B' }, true),
+    `${base}\n\n${CONCISE_THINKING_HINT}`
+  );
+  assert.equal(applyConciseThinkingHint(base, 'qwen3.5:9b', true), base);
+  assert.equal(applyConciseThinkingHint(base, 'deepseek-r1:14b', true), base);
+});
 

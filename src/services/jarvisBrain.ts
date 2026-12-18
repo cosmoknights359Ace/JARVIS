@@ -415,15 +415,19 @@ export class JarvisRouter {
     });
 
     if (isCoding) {
+      const codingPreferred =
+        settings.codingModel && settings.codingModel !== 'auto'
+          ? settings.codingModel
+          : undefined;
       const tierCoder = hasLocalInventory
         ? selectBestModelForTier(installedModels!, {
             hardware,
             preferCoding: true,
-            preferredDefault: settings.codingModel,
+            preferredDefault: codingPreferred,
             allowUnfitFallback: true
           })
         : null;
-      this.stickyModel = tierCoder || settings.codingModel || 'qwen2.5-coder:3b';
+      this.stickyModel = tierCoder || codingPreferred || 'qwen2.5-coder:3b';
       this.stickyCount = 3;
       return this.stickyModel;
     }
@@ -434,18 +438,22 @@ export class JarvisRouter {
     }
 
     this.stickyModel = null;
+    const generalPreferred =
+      settings.generalModel && settings.generalModel !== 'auto'
+        ? settings.generalModel
+        : undefined;
     if (hasLocalInventory) {
       const tierGeneral = selectBestModelForTier(installedModels!, {
         hardware,
         preferCoding: false,
-        preferredDefault: settings.generalModel,
+        preferredDefault: generalPreferred,
         allowUnfitFallback: true
       });
       if (tierGeneral) {
         return tierGeneral;
       }
     }
-    return settings.generalModel || 'qwen3.5:2b';
+    return generalPreferred || 'qwen3.5:2b';
   }
 }
 

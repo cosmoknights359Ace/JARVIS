@@ -132,3 +132,52 @@ export function pickWarmUpModel(
     allowUnfitFallback: false
   });
 }
+
+export const THINKING_MIN_NUM_PREDICT = 3072;
+export const DEFAULT_CHAT_MAX_TOKENS = 2048;
+
+export const CONCISE_THINKING_HINT =
+  'Keep your internal reasoning brief and concise, and move quickly to the final answer.';
+
+/**
+ * Computes Ollama `options.num_predict` for `/api/chat`.
+ * Because Ollama counts `message.thinking` tokens against `num_predict`,
+ * any active `think: true` request enforces a floor of at least 3072 tokens
+ * so internal reasoning does not starve the visible answer.
+ */
+export function resolveChatNumPredict(
+  requestedMaxTokens: unknown,
+  thinkEnabled: boolean
+): number {
+  const num = Number(requestedMaxTokens);
+  if (num === -1) {
+    return -1;
+  }
+  const parsed = Number.isFinite(num) && num > 0 ? Math.round(num) : DEFAULT_CHAT_MAX_TOKENS;
+  if (thinkEnabled) {
+    return Math.max(parsed, THINKING_MIN_NUM_PREDICT);
+  }
+  return parsed;
+}
+
+/**
+ * Appends a concise-reasoning guidance hint when `think: true` is active
+ * on small local models (<= 4B parameters) so they avoid over-thinking.
+ */
+export function applyConciseThinkingHint(
+  systemInstruction: string,
+  model: ModelDescriptor,
+  thinkEnabled: boolean
+): string {
+  if (!thinkEnabled) return systemInstruction;
+  const paramsB = resolveModelParamsB(model);
+  if (paramsB === null || paramsB > 4) {
+    return systemInstruction;
+  }
+  const base = (systemInstruction || '').trim();
+  if (base.includes(CONCISE_THINKING_HINT)) {
+    return systemInstruction;
+  }
+  return base ? `${base}\n\n${CONCISE_THINKING_HINT}` : CONCISE_THINKING_HINT;
+}
+

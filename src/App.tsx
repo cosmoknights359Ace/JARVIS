@@ -31,6 +31,7 @@ import { getShort, getSeal, verifyAttributionReport } from './services/attributi
 import { sfx } from './services/soundEffects';
 import { saveBlobFile } from './utils/fileDownload';
 import { selectBestModelForTier, supportsThinkingModel } from './utils/hardwareTier';
+import { reconcileSettingsWithInstalledModels } from './utils/modelOptions';
 
 const DEFAULT_SETTINGS: JarvisSettings = {
   model: 'auto',
@@ -40,7 +41,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   slidesModel: 'auto',
   ollamaHost: 'http://localhost:11434',
   temperature: 0.7,
-  maxTokens: 1024,
+  maxTokens: 2048,
   keepAliveMinutes: 30,
   thinkEnabled: false,
   voiceEnabled: true,
@@ -104,7 +105,11 @@ export const App: React.FC = () => {
   });
 
   const [resolvedModel, setResolvedModel] = useState<string>(() =>
-    settings.model === 'auto' ? settings.generalModel : settings.model
+    settings.model === 'auto'
+      ? settings.generalModel && settings.generalModel !== 'auto'
+        ? settings.generalModel
+        : 'qwen3.5:2b'
+      : settings.model
   );
 
   // Memory State
@@ -161,7 +166,12 @@ export const App: React.FC = () => {
     lastElapsedMs: null,
     lastTokensPerSec: null,
     serverUptimeSec: null,
-    resolvedModel: settings.model === 'auto' ? settings.generalModel : settings.model,
+    resolvedModel:
+      settings.model === 'auto'
+        ? settings.generalModel && settings.generalModel !== 'auto'
+          ? settings.generalModel
+          : 'qwen3.5:2b'
+        : settings.model,
     installedModels: [],
     installedModelDetails: [],
     warmUpStatus: 'idle',
@@ -173,6 +183,8 @@ export const App: React.FC = () => {
   });
 
   const routerRef = useRef(new JarvisRouter());
+  const hardwareRef = useRef<SystemStats['hardware']>(null);
+  hardwareRef.current = stats.hardware;
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeStreamTargetRef = useRef<{ sessionId: string; messageId: string } | null>(null);
   const streamPendingRef = useRef<{
@@ -262,7 +274,10 @@ export const App: React.FC = () => {
       const smartPick = selectBestModelForTier(inventory, {
         hardware: stats.hardware,
         preferCoding: false,
-        preferredDefault: settings.generalModel,
+        preferredDefault:
+          settings.generalModel && settings.generalModel !== 'auto'
+            ? settings.generalModel
+            : undefined,
         allowUnfitFallback: true
       });
       if (smartPick) {
@@ -270,7 +285,11 @@ export const App: React.FC = () => {
         return;
       }
     }
-    setResolvedModel(settings.generalModel);
+    setResolvedModel(
+      settings.generalModel && settings.generalModel !== 'auto'
+        ? settings.generalModel
+        : 'qwen3.5:2b'
+    );
   }, [
     settings.model,
     settings.generalModel,
@@ -304,6 +323,17 @@ export const App: React.FC = () => {
   const checkOllamaHealth = useCallback(async () => {
     const res = await probeLocalOllama(settings.ollamaHost);
     const localOk = verifyAttributionReport().ok;
+    const inventory = res.modelDetails.length > 0 ? res.modelDetails : res.models;
+    if (res.reachable && inventory.length > 0) {
+      setSettings((prev) => {
+        const { nextSettings, changed } = reconcileSettingsWithInstalledModels(
+          prev,
+          inventory,
+          hardwareRef.current
+        );
+        return changed ? nextSettings : prev;
+      });
+    }
     setStats((prev) => ({
       ...prev,
       ollamaReachable: res.reachable,
@@ -549,7 +579,8 @@ export const App: React.FC = () => {
     targetSessionId: string,
     text: string,
     priorMessages: ChatMessage[],
-    attachedImages?: string[]
+    attachedImages?: string[],
+    options?: { forceNoThink?: boolean }
   ) => {
     const nowIso = new Date().toISOString();
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -656,7 +687,9 @@ export const App: React.FC = () => {
     const modelSupportsThinking = resolvedDetail
       ? resolvedDetail.supportsThinking
       : supportsThinkingModel(resolved);
-    const shouldThink = Boolean(settings.thinkEnabled) && modelSupportsThinking && !hasImages;
+    const shouldThink = options?.forceNoThink
+      ? false
+      : Boolean(settings.thinkEnabled) && modelSupportsThinking && !hasImages;
 
     const assistMsgId = `a-${Date.now()}`;
     const initialAssistMsg: ChatMessage = {
@@ -850,6 +883,31 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleRetryNoThink = async (messageId: string) => {
+    if (isStreaming) return;
+    const msgs = activeSession.messages;
+    const targetIdx = msgs.findIndex((m) => m.id === messageId);
+    const searchStart = targetIdx !== -1 ? targetIdx - 1 : msgs.length - 1;
+    let lastUserIdx = -1;
+    for (let i = searchStart; i >= 0; i--) {
+      if (msgs[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx === -1) return;
+
+    const lastUserContent = msgs[lastUserIdx].content;
+    const priorBeforeUser = msgs.slice(0, lastUserIdx);
+    await executePromptOnSession(
+      activeSession.id,
+      lastUserContent,
+      priorBeforeUser,
+      undefined,
+      { forceNoThink: true }
+    );
+  };
+
   const handleRegenerate = async () => {
     if (isStreaming) return;
     const msgs = activeSession.messages;
@@ -947,6 +1005,7 @@ export const App: React.FC = () => {
               onStopStreaming={handleStopStreaming}
               onRegenerate={handleRegenerate}
               onContinueMessage={handleContinueMessage}
+              onRetryNoThink={handleRetryNoThink}
               onEditMessage={handleEditMessage}
               onExportChat={handleExportChat}
               onClearScreen={handleClearScreen}

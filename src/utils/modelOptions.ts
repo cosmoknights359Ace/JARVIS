@@ -5,8 +5,10 @@ import {
   ModelDescriptor,
   ModelFitBadge,
   ModelMetadataInput,
-  resolveModelParamsB
+  resolveModelParamsB,
+  selectBestModelForTier
 } from './hardwareTier';
+import type { JarvisSettings } from '../types';
 
 export const DEFAULT_STUDIO_MODEL = 'auto';
 
@@ -165,3 +167,85 @@ export function formatModelOptionLabel(
   const badge = getModelOptionBadge(clean, hardware, modelDetails);
   return `${clean} (${badge})`;
 }
+
+/**
+ * Reconciles saved model fields in Settings (`model`, `generalModel`, `codingModel`,
+ * `slidesModel`, `visionModel`) against the currently installed Ollama `/api/tags` list.
+ * Any non-`'auto'` tag that is no longer installed falls back cleanly to `'auto'`
+ * (or the resolved installed Qwen default for `generalModel`/`codingModel`), preventing
+ * dead model tags from lingering in `localStorage`.
+ */
+export function reconcileSettingsWithInstalledModels(
+  settings: JarvisSettings,
+  installedModels: ModelDescriptor[],
+  hardware?: HardwareProfile | null
+): { nextSettings: JarvisSettings; changed: boolean } {
+  if (!Array.isArray(installedModels) || installedModels.length === 0) {
+    return { nextSettings: settings, changed: false };
+  }
+
+  const canonicalNameByLower = new Map<string, string>();
+  for (const item of installedModels) {
+    const name = (typeof item === 'string' ? item : item?.name || '').trim();
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    if (!canonicalNameByLower.has(lower)) {
+      canonicalNameByLower.set(lower, name);
+    }
+  }
+
+  if (canonicalNameByLower.size === 0) {
+    return { nextSettings: settings, changed: false };
+  }
+
+  const resolvedGeneralFallback =
+    selectBestModelForTier(installedModels, {
+      hardware,
+      preferCoding: false,
+      allowUnfitFallback: true
+    }) || 'auto';
+
+  const resolvedCodingFallback =
+    selectBestModelForTier(installedModels, {
+      hardware,
+      preferCoding: true,
+      allowUnfitFallback: true
+    }) || resolvedGeneralFallback;
+
+  const normalizeField = (raw: string | undefined, fallback: string): string => {
+    const clean = (raw || '').trim();
+    if (!clean || clean.toLowerCase() === 'auto') return 'auto';
+    const match = canonicalNameByLower.get(clean.toLowerCase());
+    return match || fallback;
+  };
+
+  const nextModel = normalizeField(settings.model, 'auto');
+  const nextGeneral = normalizeField(settings.generalModel, resolvedGeneralFallback);
+  const nextCoding = normalizeField(settings.codingModel, resolvedCodingFallback);
+  const nextSlides = normalizeField(settings.slidesModel, 'auto');
+  const nextVision = normalizeField(settings.visionModel, 'auto');
+
+  const changed =
+    nextModel !== settings.model ||
+    nextGeneral !== settings.generalModel ||
+    nextCoding !== settings.codingModel ||
+    nextSlides !== settings.slidesModel ||
+    nextVision !== settings.visionModel;
+
+  if (!changed) {
+    return { nextSettings: settings, changed: false };
+  }
+
+  return {
+    changed: true,
+    nextSettings: {
+      ...settings,
+      model: nextModel,
+      generalModel: nextGeneral,
+      codingModel: nextCoding,
+      slidesModel: nextSlides,
+      visionModel: nextVision
+    }
+  };
+}
+

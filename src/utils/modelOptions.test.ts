@@ -5,9 +5,11 @@ import {
   DEFAULT_STUDIO_MODEL,
   filterChatModels,
   isHeavyModelName,
-  formatModelOptionLabel
+  formatModelOptionLabel,
+  reconcileSettingsWithInstalledModels
 } from './modelOptions';
 import { buildHardwareProfile } from './hardwareTier';
+import type { JarvisSettings } from '../types';
 
 test('buildStudioModelOptions prioritizes activeModel, includes auto, and filters embeddings', () => {
   const opts = buildStudioModelOptions({
@@ -88,4 +90,57 @@ test('formatModelOptionLabel dynamically tags Optimal, Heavy, and Too Heavy incl
   assert.equal(isHeavyModelName('qwen2.5:32b', tier4), false);
 });
 
+test('reconcileSettingsWithInstalledModels cleans stale deleted models and leaves valid/offline settings intact', () => {
+  const tier2 = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
+  const baseSettings: JarvisSettings = {
+    model: 'qwen2.5:3b',
+    generalModel: 'qwen2.5:3b',
+    codingModel: 'qwen2.5-coder:3b',
+    visionModel: 'llama3.2-vision:latest',
+    slidesModel: 'vai-doc:latest',
+    ollamaHost: 'http://localhost:11434',
+    temperature: 0.7,
+    maxTokens: 2048,
+    keepAliveMinutes: 30,
+    thinkEnabled: false,
+    voiceEnabled: true,
+    sfxEnabled: true,
+    handsFreeMode: false,
+    voicePitch: 1.0,
+    voiceRate: 1.0,
+    preferredVoice: ''
+  };
+
+  // Offline / empty installed list must not touch saved settings
+  const offline = reconcileSettingsWithInstalledModels(baseSettings, [], tier2);
+  assert.equal(offline.changed, false);
+  assert.deepEqual(offline.nextSettings, baseSettings);
+
+  // Installed models contain qwen3.5:2b and qwen3:4b (deleted qwen2.5:3b, qwen2.5-coder:3b, vai-doc, llama3.2-vision)
+  const reconciled = reconcileSettingsWithInstalledModels(
+    baseSettings,
+    [
+      { name: 'qwen3.5:2b', isChat: true, supportsVision: true, supportsThinking: true },
+      { name: 'qwen3:4b', isChat: true, supportsThinking: true }
+    ],
+    tier2
+  );
+  assert.equal(reconciled.changed, true);
+  assert.equal(reconciled.nextSettings.model, 'auto');
+  assert.equal(reconciled.nextSettings.generalModel, 'qwen3.5:2b');
+  assert.equal(reconciled.nextSettings.codingModel, 'qwen3:4b');
+  assert.equal(reconciled.nextSettings.slidesModel, 'auto');
+  assert.equal(reconciled.nextSettings.visionModel, 'auto');
+
+  // Re-running on reconciled settings is a clean no-op
+  const idempotent = reconcileSettingsWithInstalledModels(
+    reconciled.nextSettings,
+    [
+      { name: 'qwen3.5:2b', isChat: true, supportsVision: true, supportsThinking: true },
+      { name: 'qwen3:4b', isChat: true, supportsThinking: true }
+    ],
+    tier2
+  );
+  assert.equal(idempotent.changed, false);
+});
 

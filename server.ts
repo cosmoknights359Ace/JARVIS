@@ -15,8 +15,10 @@ import {
   resolveAvailableOllamaModel
 } from './server/localJsonUtils.ts';
 import {
+  applyConciseThinkingHint,
   consumeOllamaNdjson,
   pickWarmUpModel,
+  resolveChatNumPredict,
   resolveChatOllamaNumCtx
 } from './server/ollamaStreamUtils.ts';
 import {
@@ -653,7 +655,7 @@ async function startServer() {
         modelName = 'auto',
         ollamaHost = 'http://127.0.0.1:11434',
         keepAliveMinutes = 30,
-        maxTokens = 1024,
+        maxTokens = 2048,
         think = false,
         images
       } = req.body || {};
@@ -786,10 +788,17 @@ async function startServer() {
             finalUserMsg.images = attachedImages;
           }
 
+          const ollamaSystemInstruction = applyConciseThinkingHint(
+            effectiveSystemInstruction,
+            selectedDescriptor,
+            enableThinking
+          );
+          const effectiveNumPredict = resolveChatNumPredict(maxTokens, enableThinking);
+
           const ollamaMessages = [
             {
               role: 'system',
-              content: effectiveSystemInstruction
+              content: ollamaSystemInstruction
             },
             ...(Array.isArray(history)
               ? history.slice(-6).map((m: any) => ({
@@ -813,7 +822,7 @@ async function startServer() {
               options: {
                 temperature: Number(temperature) || 0.7,
                 num_ctx: resolveChatOllamaNumCtx(selectedDescriptor, hardware),
-                num_predict: -1
+                num_predict: effectiveNumPredict
               }
             }),
             signal: ollamaAbort.signal

@@ -78,6 +78,7 @@ interface ChatMessageItemProps {
   onSpeak: (msg: ChatMessage) => void;
   onRegenerate: () => void;
   onContinue: (messageId: string) => void;
+  onRetryNoThink: (messageId: string) => void;
 }
 
 const PreTtftModelLoader: React.FC<{
@@ -133,7 +134,8 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
     onCopy,
     onSpeak,
     onRegenerate,
-    onContinue
+    onContinue,
+    onRetryNoThink
   }) => {
     const isUser = m.role === 'user';
     const [userToggledThinking, setUserToggledThinking] = useState<boolean | null>(null);
@@ -306,24 +308,44 @@ const ChatMessageItem = React.memo<ChatMessageItemProps>(
                   <Loader2 size={13} className="text-orange-400 animate-spin shrink-0" />
                   <span>Synthesizing final response...</span>
                 </div>
+              ) : m.doneReason === 'length' ? (
+                <div
+                  data-testid="empty-thought-limit-notice"
+                  className="text-xs italic text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2"
+                >
+                  Reasoning hit token limit before final answer.
+                </div>
               ) : null}
             </div>
           )}
         </div>
 
-        {/* Continue Generating Button when Truncated by Length */}
+        {/* Continue Generating / Retry No-Think Button when Truncated by Length */}
         {!isUser && !m.isError && !isStreamingMessage && m.doneReason === 'length' && (
           <div className="mt-2 px-1">
-            <button
-              type="button"
-              onClick={() => onContinue(m.id)}
-              disabled={isAnyStreaming}
-              className="px-3 py-1.5 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/35 hover:border-orange-500/60 disabled:opacity-40 text-orange-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-              title="Continue generating from where the model left off"
-            >
-              <CornerDownRight size={13} />
-              <span>Continue generating</span>
-            </button>
+            {!m.content.trim() ? (
+              <button
+                type="button"
+                onClick={() => onRetryNoThink(m.id)}
+                disabled={isAnyStreaming}
+                className="px-3 py-1.5 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/35 hover:border-orange-500/60 disabled:opacity-40 text-orange-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                title="Re-run the original prompt with thinking disabled"
+              >
+                <RefreshCw size={13} />
+                <span>Retry (Fast / No-Think)</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onContinue(m.id)}
+                disabled={isAnyStreaming}
+                className="px-3 py-1.5 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/35 hover:border-orange-500/60 disabled:opacity-40 text-orange-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                title="Continue generating from where the model left off"
+              >
+                <CornerDownRight size={13} />
+                <span>Continue generating</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -413,6 +435,7 @@ interface ChatViewProps {
   onStopStreaming: () => void;
   onRegenerate: () => void;
   onContinueMessage: (messageId: string) => void;
+  onRetryNoThink: (messageId: string) => void;
   onEditMessage: (messageId: string, newText: string) => void;
   onExportChat: () => void;
   onClearScreen: () => void;
@@ -438,6 +461,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onStopStreaming,
   onRegenerate,
   onContinueMessage,
+  onRetryNoThink,
   onEditMessage,
   onExportChat,
   onClearScreen,
@@ -1386,6 +1410,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       onSpeak={handleSpeakMessage}
                       onRegenerate={onRegenerate}
                       onContinue={onContinueMessage}
+                      onRetryNoThink={onRetryNoThink}
                     />
                   );
                 })}
