@@ -7,9 +7,11 @@ import {
   resolveChatOllamaNumCtx,
   resolveChatOllamaNumCtxForRequest,
   buildOllamaChatOptions,
+  isCodingRouteRequest,
   pickWarmUpModel,
   resolveChatNumPredict,
   applyConciseThinkingHint,
+  shouldUnloadPreviousOllamaModel,
   CONCISE_THINKING_HINT
 } from './ollamaStreamUtils';
 import { buildHardwareProfile } from '../src/utils/hardwareTier';
@@ -190,7 +192,7 @@ test('buildOllamaChatOptions applies official Qwen 3.5 presets, 3584 thinking fl
     num_predict: 2048
   });
 
-  // Qwen 3.5 Code / JSON / Vision routes disable presence_penalty
+  // Coding route clamps temperature <= 0.2 and sets loop-guard sampling (top_p 0.9, top_k 40, repeat_penalty 1.1, presence_penalty 0)
   const qwenCode = buildOllamaChatOptions({
     model: 'qwen3.5:2b',
     thinkEnabled: false,
@@ -199,7 +201,60 @@ test('buildOllamaChatOptions applies official Qwen 3.5 presets, 3584 thinking fl
     hardware: tier2,
     isCoding: true
   });
-  assert.equal(qwenCode.presence_penalty, 0);
+  assert.deepEqual(qwenCode, {
+    temperature: 0.2,
+    top_p: 0.9,
+    top_k: 40,
+    repeat_penalty: 1.1,
+    presence_penalty: 0,
+    num_ctx: 4096,
+    num_predict: 2048
+  });
+
+  // Any /coder/i model gets the coding preset even without isCoding flag, and respects userTemp < 0.2
+  const dedicatedCoder = buildOllamaChatOptions({
+    model: 'qwen2.5-coder:3b',
+    thinkEnabled: false,
+    requestedTemperature: 0.7,
+    requestedMaxTokens: 2048,
+    hardware: tier2
+  });
+  assert.deepEqual(dedicatedCoder, {
+    temperature: 0.2,
+    top_p: 0.9,
+    top_k: 40,
+    repeat_penalty: 1.1,
+    presence_penalty: 0,
+    num_ctx: 4096,
+    num_predict: 2048
+  });
+
+  const lowTempCoder = buildOllamaChatOptions({
+    model: 'qwen2.5-coder:7b',
+    thinkEnabled: false,
+    requestedTemperature: 0.1,
+    requestedMaxTokens: 2048,
+    hardware: tier2
+  });
+  assert.equal(lowTempCoder.temperature, 0.1);
+
+  // Sticky coding thread detection via recent history
+  assert.equal(
+    isCodingRouteRequest(
+      'Now handle empty arrays too',
+      [{ role: 'user', content: 'Write a Python sort function' }, { role: 'assist', content: '```python\ndef sort(): pass\n```' }],
+      'qwen3.5:2b'
+    ),
+    true
+  );
+  assert.equal(
+    isCodingRouteRequest(
+      'What is the capital of France?',
+      [{ role: 'user', content: 'Hello' }, { role: 'assist', content: 'Hi!' }],
+      'qwen3.5:2b'
+    ),
+    false
+  );
 
   const qwenJson = buildOllamaChatOptions({
     model: 'qwen3.5:2b',
@@ -222,7 +277,7 @@ test('buildOllamaChatOptions applies official Qwen 3.5 presets, 3584 thinking fl
   });
   assert.equal(qwenVision.presence_penalty, 0);
 
-  // Non-Qwen3.5 models preserve existing options without Qwen3.5 penalties
+  // Non-Qwen3.5 non-coding models preserve existing options without Qwen3.5 penalties
   const qwen3 = buildOllamaChatOptions({
     model: 'qwen3:4b',
     thinkEnabled: true,
@@ -237,4 +292,24 @@ test('buildOllamaChatOptions applies official Qwen 3.5 presets, 3584 thinking fl
   });
 });
 
+test('shouldUnloadPreviousOllamaModel unloads only on < 8 GB VRAM tiers when model changes', () => {
+  const tier1 = buildHardwareProfile('Integrated / CPU', 0, 16);
+  const tier2 = buildHardwareProfile('NVIDIA GeForce RTX 3050', 4, 16);
+  const tier3 = buildHardwareProfile('NVIDIA GeForce RTX 4060', 8, 32);
+  const tier4 = buildHardwareProfile('NVIDIA GeForce RTX 4090', 24, 64);
 
+  // < 8 GB tiers trigger unload when switching models
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', 'qwen2.5-coder:3b', tier1), true);
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', 'qwen3:4b', tier2), true);
+
+  // Same model (even differing case/whitespace) never unloads
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', 'QWEN3.5:2B ', tier2), false);
+
+  // Missing previous/next model never unloads
+  assert.equal(shouldUnloadPreviousOllamaModel(null, 'qwen3.5:2b', tier2), false);
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', '', tier2), false);
+
+  // 8 GB+ GPUs keep both models warm
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', 'qwen2.5-coder:7b', tier3), false);
+  assert.equal(shouldUnloadPreviousOllamaModel('qwen3.5:2b', 'qwen2.5:14b', tier4), false);
+});

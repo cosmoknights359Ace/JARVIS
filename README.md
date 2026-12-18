@@ -1,8 +1,8 @@
 # J.A.R.V.I.S. — Local-First Personal AI Desktop Workstation
 
-**WORK IN PROGRESS!!**
+**v1.0 Release — Obsidian & Orange Edition**
 
-> **Just A Rather Very Intelligent System** — A private, local-first AI desktop workstation powered by **[Ollama](https://ollama.com)**, featuring an engine-reactive animated HUD, smart model routing, hardware-aware VRAM tiering, **Xslide** PowerPoint generation, and **Xconvert** universal local file conversion.
+> **Just A Rather Very Intelligent System** — A private, local-first AI desktop workstation powered by **[Ollama](https://ollama.com)**, featuring a **Cinematic Auto-Auth Boot Screen**, engine-reactive animated HUD, **Qwen 3 / 3.5** smart routing with **Think: On/Off** reasoning, offline **KaTeX** math rendering, **Relevance-Gated Memory Bank**, hardware-aware **VRAM Tiering & Portable Swap Guard**, **Xslide** PowerPoint studio, and **Xconvert** universal local file conversion.
 
 <!-- Tip: Replace this with your actual screenshot or demo GIF once uploaded to GitHub -->
 <!-- ![J.A.R.V.I.S. Desktop UI](assets/jarvis_preview.png) -->
@@ -25,23 +25,27 @@
 ## Core Features
 
 ### Local-First Desktop Architecture
-- **Native Desktop Shell (`pywebview`):** Runs as a standalone **Obsidian & Orange** desktop application with Windows System Tray (`pystray`) minimize-to-tray support and a silent desktop shortcut launcher (`Launch_JARVIS.vbs`)—no browser tabs or flashing console windows.
-- **100% Offline Primary Engine:** Connects directly to your local Ollama server (`http://localhost:11434`) with zero API keys required. Optional Gemini Cloud fallback is supported only if Ollama is offline and `GEMINI_API_KEY` is configured.
-- **Hardware-Aware VRAM Tiering:** Automatically detects your GPU VRAM and system RAM (e.g., *Entry GPU · 4GB VRAM*) to badge models as `Optimal`, `Heavy`, or `Too Heavy` and tune context limits safely.
-- **Zero-Terminal Model Manager:** Pull, monitor download progress, and delete Ollama models directly inside the app without opening a terminal.
+- **Cinematic Auto-Auth Boot Screen:** Launches into a reactive boot sequence while verifying local system telemetry and Ollama connectivity.
+- **Native Desktop Shell (`pywebview`) & Windows System Tray (`pystray`):** Runs as a standalone **Obsidian & Orange** desktop application with minimize-to-tray on close (`Show / Hide JARVIS` + `Quit JARVIS` full subprocess teardown) and a silent desktop shortcut (`Launch_JARVIS.vbs` → `J.A.R.V.I.S.lnk`) with zero console window flash.
+- **100% Offline Primary Engine:** Connects directly to your local Ollama server (`http://localhost:11434`) with zero API keys required. Optional Gemini Cloud fallback activates only when Ollama is offline and `GEMINI_API_KEY` is configured.
+- **Hardware-Aware VRAM Tiering & Portable Swap Guard:** Automatically detects GPU VRAM and system RAM (e.g., *Entry GPU · 4GB VRAM*) to badge models as `Optimal`, `Heavy`, or `Too Heavy`, scale context windows safely, and auto-unload the prior model (`keep_alive: 0`) on `< 8 GB` systems when switching between chat, vision, coding, and Xslide models.
+- **In-App Model Manager:** Pull recommended or custom Ollama tags with live progress bars, inspect hardware-fit badges, and delete unused models directly inside the app without a terminal.
 
-### Assistant — Streaming Chat, Routing & HUD
-- **Engine-Reactive Animated HUD Core:** Concentric rotating SVG HUD that visually reflects live engine status (`Offline` standby, `Online` cyan glow, and `Thinking` accelerated spin).
-- **Sticky Auto-Routing:** Automatically switches between your fast general model (`qwen2.5:3b`) and coding model (`qwen2.5-coder:7b`) when programming topics are detected, staying sticky across coding threads to avoid unnecessary model swaps.
-- **Real-Time Streaming & Controls:** Server-Sent Events (SSE) streaming with Stop, Edit, Regenerate, Copy, syntax-highlighted code blocks, and one-click starter prompt chips.
-- **Persistent Memory Bank & Local Commands:** Store facts (`remember key=value`, `recall key`, `forget key`) injected directly into prompts, plus instant commands (`/status`, `/calc`, `/code`, `/clear`, `/export`).
-- **Voice Input (STT) & Speech Output (TTS):** Hands-free dictation and speech synthesis with mute toggle, voice/rate tuning, and automatic code-block stripping.
-- **Live Engine Diagnostics:** Real-time Ollama probe ping (`ms`), VRAM readiness, Time-to-First-Token (TTFT), and streaming throughput (`tok/s`).
+### Assistant — Streaming Chat, Thinking, Math & Smart Routing
+- **Engine-Reactive Animated HUD Core:** Concentric rotating SVG HUD reflecting live engine state (`Offline` standby, `Online` cyan glow, and `Thinking` accelerated spin).
+- **Qwen 3 / 3.5 Smart Auto-Routing & Low-Temperature Coding:**
+  - `qwen3.5:2b` — Fast general chat & native multimodal vision analysis
+  - `qwen3:4b` — Deeper 100%-GPU reasoning & structured Xslide decks
+  - `qwen2.5-coder:3b` / `qwen2.5-coder:7b` — Sticky, low-temperature (`<= 0.2`) coding & debugging threads with anti-loop sampling
+- **Think: On/Off Toggle & Collapsible Thought Process:** Toggle deep reasoning directly from the composer; internal reasoning streams cleanly into a collapsible **Thought Process** accordion above the final response, with safeguards against thinking-token starvation.
+- **Offline KaTeX Math Rendering:** Locally bundled **KaTeX** renders inline (`$...$`, `\(...\)`) and display (`$$...$$`, `\[...\]`) equations with zero CDN dependency, currency-safe parsing, and horizontally scrollable dark-theme math blocks.
+- **Relevance-Gated Memory Bank & Commands:** Store personal facts (`remember key=value`, `recall key`, `forget key`, plus 1-click **Clear All**) injected only when relevant to your active prompt so unrelated queries never suffer prompt bleed, alongside instant commands (`/status`, `/calc`, `/code`, `/clear`, `/export`).
+- **Real-Time Streaming, Voice & Telemetry:** SSE token streaming with Stop, Edit, Regenerate, Retry (Fast / No-Think), Copy, speech synthesis/dictation (STT/TTS), probe latency (`ms`), TTFT, and throughput (`tok/s`).
 
-### Xslide — Local PowerPoint (`.pptx`) Generator
-- Generates structured 16:9 presentations (5–12 slides) with multiple layouts (*Title Hero*, *Split + Image*, *Bullets*, *Two Column*, *Key Metric*, *Table*) and presenter Speaker Notes.
-- 4 Visual Theme Presets (*Obsidian & Orange*, *Editorial Ivory*, *Slate Executive*, *Emerald Tech*) with a live 16:9 preview canvas.
-- **Consent-Gated Web Images:** Outbound image search is locked off by default (enforced in UI and server HTTP 403 guard). Once approved, browse and embed royalty-free visuals from Wikimedia Commons & Openverse using only 2–5 word visual keywords.
+### Xslide — Local PowerPoint (`.pptx`) Studio
+- Generates structured 16:9 presentations (`5`–`12` slides) with multiple layouts (*Title Hero*, *Split + Image*, *Bullets*, *Two Column*, *Key Metric*, *Native Table*, *Key Takeaway*) and presenter **Speaker Notes**.
+- **4 Visual Theme Presets** (*Obsidian & Orange*, *Editorial Ivory*, *Slate Executive*, *Emerald Tech*) with live 16:9 preview editing and 1-click `.pptx` export.
+- **Consent-Gated Web Images:** Outbound image search is locked off by default (enforced in UI and server HTTP 403 guard). When approved, browse and embed royalty-free visuals from Wikimedia Commons & Openverse.
 
 ### Xconvert — Universal Local File Converter
 - Local disk-to-disk batch conversion with **zero upload or file-size limits**:
@@ -49,7 +53,7 @@
   - **Images:** `.png`, `.jpg`, `.webp`, `.ico` (with automatic `RGBA → RGB` handling)
   - **Data:** `.csv`, `.xlsx`, `.json`, `.yaml`
   - **Media & Archives:** `.mp4` → `.mp3` / `.gif` (via headless `ffmpeg`), `.zip` / `.7z`
-- Includes batch "Set All To..." format selection, custom output folder picker, missing-engine detection hints, and 1-click **Open in Explorer**.
+- Includes batch **Set All To...** format selection, custom output folder picker, missing-engine detection hints, and 1-click **Open in Explorer**.
 
 ---
 
@@ -61,8 +65,8 @@
 | **Node.js** | v20.0+ | v20 LTS / v22 LTS |
 | **Python** | 3.10+ (for Desktop Shell & Xconvert) | 3.11+ |
 | **Ollama** | Latest release | Latest release |
-| **RAM / VRAM** | 8 GB RAM (`qwen2.5:3b`) | 16 GB RAM + 4 GB+ VRAM (`qwen2.5-coder:7b`) |
-| **Disk Space** | ~3 GB free | ~10 GB free (for multiple local models) |
+| **RAM / VRAM** | 8 GB RAM (`qwen3.5:2b`) | 16 GB RAM + 4–8 GB VRAM (`qwen3.5:2b`, `qwen3:4b`, `qwen2.5-coder:3b` / `7b`) |
+| **Disk Space** | ~4 GB free | ~12 GB free (for multiple local models) |
 
 ---
 
@@ -76,29 +80,19 @@ Verify installation:
 ollama --version
 ```
 
-### 2. Pull Local AI Models
-Pull the recommended models used by J.A.R.V.I.S.'s sticky auto-router (or install them later inside the app via **Manage Models**):
+### 2. Pull Recommended Qwen 3 / 3.5 Local Models
+Pull the recommended v1.0 lineup (or install them later inside the app via **Manage Models**):
 
 ```bash
-# Fast general assistant and Xslide generator (~1.9 GB)
-ollama pull qwen2.5:3b
+# Fast general assistant & native vision analysis (~2.7 GB)
+ollama pull qwen3.5:2b
 
-# Dedicated coding & technical reasoning model (~4.7 GB)
-ollama pull qwen2.5-coder:7b
-```
+# Deeper 100%-GPU reasoning & structured Xslide presentations (~2.5 GB)
+ollama pull qwen3:4b
 
-#### Optional: Custom Fine-Tuned `vai-doc:latest` Model (Xslide)
-J.A.R.V.I.S. routes **Xslide** to `vai-doc:latest` by default (automatically falling back to installed models such as `qwen2.5:3b` if `vai-doc:latest` is not installed). To register a local quantized `vai-doc.gguf` model:
-
-1. Place `vai-doc.gguf` inside the `models/` directory (`*.gguf` files are gitignored).
-2. Create the Ollama model using the bundled Modelfile:
-   ```bash
-   ollama create vai-doc:latest -f models/Modelfile.vai-doc
-   ```
-
-*(Optional — for local image/vision analysis)*:
-```bash
-ollama pull llama3.2-vision:latest
+# Sticky low-temperature coding (pick 3B for 4 GB VRAM or 7B for 8 GB+ VRAM)
+ollama pull qwen2.5-coder:3b
+# ollama pull qwen2.5-coder:7b
 ```
 
 Make sure the Ollama service is running (`ollama serve` if not auto-started by the Ollama tray app).
@@ -167,33 +161,34 @@ Useful launcher flags:
 
 ### System Tray & Minimize-to-Tray
 When `pystray` and `Pillow` are installed:
-- Clicking the window **`X`** button minimizes J.A.R.V.I.S. silently to the Windows System Tray instead of killing the local backend.
-- Right-click (or click) the tray icon to **Show / Hide JARVIS** or **Quit JARVIS** (which cleanly terminates the local Node.js subprocess tree with zero orphan processes).
+- Clicking the window **`X`** button hides J.A.R.V.I.S. silently to the Windows System Tray instead of killing the local backend.
+- Right-click (or double-click) the tray icon to **Show / Hide JARVIS** (`restore()` + `show()` to bring the window reliably to the foreground) or **Quit JARVIS** (which stops the tray icon, cleanly terminates the local Node.js subprocess tree, and closes the window).
 
 ### One-Click Silent Windows Desktop Shortcut
-Create a console-free Desktop shortcut (`JARVIS.lnk`) backed by `Launch_JARVIS.vbs`:
+Create a console-free Desktop shortcut (**J.A.R.V.I.S.** / `J.A.R.V.I.S.lnk`) backed by `Launch_JARVIS.vbs`:
 
 ```bash
 python create_shortcut.py
 ```
 
-Double-clicking **JARVIS** on your Desktop launches `jarvis_gui.py` silently via `pythonw.exe` with **zero flashing black terminal window**.
+Double-clicking **J.A.R.V.I.S.** on your Desktop runs `Launch_JARVIS.vbs` (`WScript.Shell.Run ..., 0, False` via `pythonw.exe`) with **zero flashing black terminal window**.
 
 ---
 
 ## Feature Walkthrough
 
-### Assistant (Chat, Routing, HUD & Model Manager)
+### Assistant (Chat, Thinking, Math & Model Manager)
 - **Welcome HUD & Starter Prompts:** On a fresh session, the animated HUD core mirrors live engine status (`Offline`, `Online`, `Thinking`) above four one-click starter prompt chips (*Debug & Fix Code*, *Explain Simply*, *Quick Script*, *Use My Memory*).
-- **Zero-Terminal Model Manager:** Open **Manage Models** from the sidebar or model selector dropdown to view installed models, install recommended hardware-badged models with a live progress bar, pull any custom Ollama tag, or remove unused models.
-- **Persistent Memory & Instant Commands:**
-  - `remember company=Acme Labs` / `recall company` / `forget company` / `show memory`
+- **Think Toggle & Collapsible Thought Process:** Enable **Think** for complex reasoning or math (`qwen3.5:2b`, `qwen3:4b`); inspect step-by-step reasoning inside the **Thought Process** accordion or keep **Think: Off** for snappy daily responses.
+- **In-App Model Manager:** Open **Manage Models** from the sidebar or model selector dropdown to view installed models, install recommended hardware-badged models with a live progress bar, pull any custom Ollama tag, or remove unused models.
+- **Relevance-Gated Memory Bank & Instant Commands:**
+  - `remember company=Acme Labs` / `recall company` / `forget company` / `show memory` (plus **Clear All** in Memory Bank)
   - `/status` — live provider status, probe latency, and model route
   - `/calc (256 * 16) + 1024` — instant local calculation
-  - `/code <prompt>` — force routing to your coding model
+  - `/code <prompt>` — force low-temperature coding route
   - `/clear` or `/export` — clear screen or export conversation as `.md`
 
-### Xslide (Local PowerPoint Generator)
+### Xslide (Local PowerPoint Studio)
 1. Open the **`Xslide`** tab in the top navigation bar.
 2. Enter a topic, slide count (`5`–`12`), tone, optional context notes, and choose one of the **4 Visual Theme Presets**.
 3. Click **Generate Deck** to draft structured slides, native tables, and presenter **Speaker Notes**.
@@ -229,9 +224,9 @@ Double-clicking **JARVIS** on your Desktop launches `jarvis_gui.py` silently via
   - Click **Retry Connection** on the in-app recovery banner or **Probe** in Engine Diagnostics, and verify Ollama is running at `http://localhost:11434/api/tags` (or start it with `ollama serve`).
   - If Ollama runs on another port or LAN host, update **Ollama Host URL** in **Settings**.
 - **First reply feels slow**
-  - Ollama loads model weights into RAM/VRAM on the first turn. J.A.R.V.I.S. automatically pre-warms your model and sends `keep_alive: 30m` (configurable in **Settings**) so follow-up turns stay fast.
+  - Ollama loads model weights into RAM/VRAM on the first turn. J.A.R.V.I.S. automatically pre-warms your model and sends `keep_alive: 30m` (configurable in **Settings**) so follow-up turns stay fast. On `< 8 GB` VRAM systems, the Portable VRAM Swap Guard unloads the previous model before loading a new one so weights do not spill to slow system RAM.
 - **Model not found**
-  - Open **Manage Models** inside J.A.R.V.I.S. (or run `ollama list` / `ollama pull qwen2.5:3b`) to install the missing tag.
+  - Open **Manage Models** inside J.A.R.V.I.S. (or run `ollama list` / `ollama pull qwen3.5:2b`) to install the missing tag.
 - **Xconvert reports a missing engine**
   - Xconvert detects available Python libraries automatically and shows the exact `pip install ...` command for any optional format engine (such as `PyMuPDF`, `pdf2docx`, or `imageio-ffmpeg`).
 - **Build fails with `[COPYRIGHT INTEGRITY CHECK FAILED]`**
@@ -241,10 +236,10 @@ Double-clicking **JARVIS** on your Desktop launches `jarvis_gui.py` silently via
 
 ## Tech Stack
 
-- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons, Orbitron / Outfit / Plus Jakarta Sans / JetBrains Mono
+- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, offline **KaTeX**, Lucide Icons, Orbitron / Outfit / Plus Jakarta Sans / JetBrains Mono
 - **Backend:** Node.js, Express 5 (`tsx`)
-- **Native Desktop & Local Converters:** Python 3, `pywebview`, `pystray`, `Pillow`, `xconvert_engine.py`
-- **Local AI & Optional Cloud:** Ollama REST API (`/api/chat`, `/api/tags`, `/api/pull`, `/api/delete`), `@google/genai` (optional server-side fallback)
+- **Native Desktop & Local Converters:** Python 3, `pywebview`, `pystray`, `Pillow`, `xconvert_engine.py`, `Launch_JARVIS.vbs`
+- **Local AI & Optional Cloud:** Ollama REST API (`/api/chat`, `/api/tags`, `/api/show`, `/api/pull`, `/api/delete`), `@google/genai` (optional server-side fallback)
 - **Presentation & Archive Engines:** `jszip`, `pptxgenjs`
 
 ---

@@ -854,9 +854,18 @@ def _load_tray_image(
         except Exception:
             pass
 
-    # Fallback Obsidian & Orange square icon if asset file is missing or unreadable
+    # Fallback Obsidian & Orange ring icon in memory if asset file is missing or unreadable
     try:
-        return pil_mod.new("RGBA", (64, 64), (249, 115, 22, 255))  # type: ignore[attr-defined]
+        fallback = pil_mod.new("RGBA", (64, 64), (7, 7, 9, 255))  # type: ignore[attr-defined]
+        try:
+            from PIL import ImageDraw  # type: ignore
+
+            draw = ImageDraw.Draw(fallback)
+            draw.ellipse((6, 6, 58, 58), outline=(249, 115, 22, 255), width=6)
+            draw.ellipse((22, 22, 42, 42), fill=(249, 115, 22, 255))
+        except Exception:
+            fallback = pil_mod.new("RGBA", (64, 64), (249, 115, 22, 255))  # type: ignore[attr-defined]
+        return fallback
     except Exception:
         return None
 
@@ -883,7 +892,7 @@ class SystemTrayController:
         self._icon: Optional[object] = None
         self._lock = threading.Lock()
         self._is_visible = True
-        self._quitting = False
+        self._is_quitting = False
         self._active = False
 
     @property
@@ -897,16 +906,20 @@ class SystemTrayController:
             return self._is_visible
 
     @property
-    def quitting(self) -> bool:
+    def is_quitting(self) -> bool:
         with self._lock:
-            return self._quitting
+            return self._is_quitting
+
+    @property
+    def quitting(self) -> bool:
+        return self.is_quitting
 
     def show_window(self) -> None:
         try:
-            if hasattr(self._window, "show"):
-                self._window.show()  # type: ignore[attr-defined]
             if hasattr(self._window, "restore"):
                 self._window.restore()  # type: ignore[attr-defined]
+            if hasattr(self._window, "show"):
+                self._window.show()  # type: ignore[attr-defined]
         except Exception:
             pass
         with self._lock:
@@ -935,7 +948,7 @@ class SystemTrayController:
         of terminating the app unless "Quit JARVIS" was explicitly triggered.
         """
         with self._lock:
-            should_allow_close = self._quitting or not self._active
+            should_allow_close = self._is_quitting or not self._active
         if should_allow_close:
             return True
         self.hide_window()
@@ -944,9 +957,9 @@ class SystemTrayController:
     def quit_app(self, _icon: object = None, _item: object = None) -> None:
         """Stops the tray icon, shuts down the local Node backend, and destroys the window."""
         with self._lock:
-            if self._quitting:
+            if self._is_quitting:
                 return
-            self._quitting = True
+            self._is_quitting = True
 
         self.stop()
 

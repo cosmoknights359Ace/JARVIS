@@ -1208,7 +1208,7 @@ export const SlidesView: React.FC<SlidesViewProps> = ({
             ) : (
               <Check size={14} className="text-emerald-400 shrink-0" />
             )}
-            <span className="truncate">{errorMsg || noticeMsg}</span>
+            <span className={errorMsg ? 'break-words' : 'truncate'}>{errorMsg || noticeMsg}</span>
           </div>
           <button
             type="button"

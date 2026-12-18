@@ -213,10 +213,44 @@ export interface BuildOllamaChatOptionsParams {
   hasImages?: boolean;
 }
 
+export const CODING_ROUTE_REGEX =
+  /\b(code|python|java|c\+\+|javascript|typescript|html|css|program|script|leetcode|bug|error|debug|function|class|react|sql|api|compile|algorithm|loop|variable|component|rust|golang|csharp|c#)\b/i;
+
 /**
- * Builds `options` for Ollama `/api/chat`, applying official Qwen 3.5 sampling
- * presets for Thinking mode, Non-Thinking mode, and Code/JSON/Vision routes
- * (`presence_penalty: 0` on structured/media routes).
+ * Detects whether a `/api/jarvis/chat` request belongs to the coding route
+ * (explicit coding prompt, `/coder/i` resolved model, or immediate sticky coding history).
+ */
+export function isCodingRouteRequest(
+  prompt: string,
+  history?: Array<{ role?: string; content?: unknown }>,
+  resolvedModel?: ModelDescriptor
+): boolean {
+  const modelName =
+    typeof resolvedModel === 'string' ? resolvedModel : resolvedModel?.name || '';
+  if (/coder/i.test(modelName) || isCoderModelName(modelName)) {
+    return true;
+  }
+  if (CODING_ROUTE_REGEX.test(prompt || '')) {
+    return true;
+  }
+  if (Array.isArray(history) && history.length > 0) {
+    const recentTail = history.slice(-2);
+    for (const msg of recentTail) {
+      const content = typeof msg?.content === 'string' ? msg.content : '';
+      if (!content) continue;
+      if (/```[\s\S]*?```/.test(content) || CODING_ROUTE_REGEX.test(content)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Builds `options` for Ollama `/api/chat`:
+ * - Coding route or `/coder/i` models: clamps `temperature <= 0.2`, `top_p: 0.9`,
+ *   `top_k: 40`, `repeat_penalty: 1.1`, `presence_penalty: 0`.
+ * - Qwen 3.5 Thinking / Non-Thinking general chat & JSON/Vision presets preserved.
  */
 export function buildOllamaChatOptions(params: BuildOllamaChatOptionsParams): OllamaChatOptions {
   const parsedTemp = Number(params.requestedTemperature);
@@ -232,6 +266,23 @@ export function buildOllamaChatOptions(params: BuildOllamaChatOptionsParams): Ol
     params.model
   );
 
+  const modelName = typeof params.model === 'string' ? params.model : params.model?.name || '';
+  const isCoderOrCodingRoute = Boolean(
+    params.isCoding || /coder/i.test(modelName) || isCoderModelName(modelName)
+  );
+
+  if (isCoderOrCodingRoute) {
+    return {
+      temperature: Math.min(userTemp, 0.2),
+      top_p: 0.9,
+      top_k: 40,
+      repeat_penalty: 1.1,
+      presence_penalty: 0,
+      num_ctx: numCtx,
+      num_predict: numPredict
+    };
+  }
+
   if (!isQwen35Model(params.model)) {
     return {
       temperature: userTemp,
@@ -240,11 +291,7 @@ export function buildOllamaChatOptions(params: BuildOllamaChatOptionsParams): Ol
     };
   }
 
-  const isStructuredOrMedia = Boolean(
-    params.isCoding || isCoderModelName(typeof params.model === 'string' ? params.model : params.model?.name || '') || params.isJson || params.hasImages
-  );
-
-  if (isStructuredOrMedia) {
+  if (params.isJson || params.hasImages) {
     return {
       temperature: userTemp,
       top_p: params.thinkEnabled ? 0.95 : 0.8,
@@ -298,5 +345,28 @@ export function applyConciseThinkingHint(
     return systemInstruction;
   }
   return base ? `${base}\n\n${CONCISE_THINKING_HINT}` : CONCISE_THINKING_HINT;
+}
+
+/**
+ * Portable VRAM Swap Guard decision helper:
+ * On CPU / Low VRAM and Entry GPU tiers (`vramGb < 8`), switching to a different
+ * Ollama model requires explicitly unloading the previous model (`keep_alive: 0`)
+ * first so two quantized models never compete for limited VRAM/RAM.
+ */
+export function shouldUnloadPreviousOllamaModel(
+  lastActiveModel: string | null | undefined,
+  nextModel: string | null | undefined,
+  hardware?: HardwareProfile | null
+): boolean {
+  const prev = typeof lastActiveModel === 'string' ? lastActiveModel.trim() : '';
+  const next = typeof nextModel === 'string' ? nextModel.trim() : '';
+  if (!prev || !next) return false;
+  if (prev.toLowerCase() === next.toLowerCase()) return false;
+  if (!hardware) return false;
+  return (
+    hardware.vramGb < 8 ||
+    hardware.tier === 'CPU / Low VRAM' ||
+    hardware.tier === 'Entry GPU'
+  );
 }
 

@@ -229,6 +229,152 @@ class JarvisGuiLauncherTests(unittest.TestCase):
             self.assertFalse(res_bad["ok"])
             self.assertIn("Invalid file payload", str(res_bad.get("error", "")))
 
+    def test_system_tray_controller_lifecycle_restore_before_show_and_quit(self) -> None:
+        calls: list[str] = []
+
+        class FakeWindow:
+            def restore(self) -> None:
+                calls.append("restore")
+
+            def show(self) -> None:
+                calls.append("show")
+
+            def hide(self) -> None:
+                calls.append("hide")
+
+            def destroy(self) -> None:
+                calls.append("destroy")
+
+        class FakeManager:
+            def __init__(self) -> None:
+                self.stopped = False
+
+            def stop(self) -> None:
+                self.stopped = True
+                calls.append("manager_stop")
+
+        class FakeMenuItem:
+            def __init__(self, text: str, action: object, default: bool = False) -> None:
+                self.text = text
+                self.action = action
+                self.default = default
+
+        class FakeMenu:
+            def __init__(self, *items: FakeMenuItem) -> None:
+                self.items = items
+
+        class FakeIcon:
+            def __init__(self, name: str, image: object, title: str, menu: FakeMenu) -> None:
+                self.name = name
+                self.image = image
+                self.title = title
+                self.menu = menu
+                self.detached = False
+                self.stopped = False
+
+            def run_detached(self) -> None:
+                self.detached = True
+                calls.append("icon_run_detached")
+
+            def stop(self) -> None:
+                self.stopped = True
+                calls.append("icon_stop")
+
+        class FakePystray:
+            Menu = FakeMenu
+            MenuItem = FakeMenuItem
+            Icon = FakeIcon
+
+        class FakePil:
+            @staticmethod
+            def open(_path: object) -> object:
+                raise OSError("force in-memory fallback")
+
+            @staticmethod
+            def new(mode: str, size: tuple[int, int], color: tuple[int, int, int, int]) -> dict[str, object]:
+                return {"mode": mode, "size": size, "color": color}
+
+        win = FakeWindow()
+        mgr = FakeManager()
+
+        # Without pystray -> degrades cleanly
+        no_tray = jarvis_gui.SystemTrayController(
+            window=win,
+            manager=mgr,  # type: ignore[arg-type]
+            repo_root=REPO_ROOT,
+            pystray_mod=None,
+            pil_image_mod=FakePil,
+        )
+        no_tray._pystray = None
+        self.assertFalse(no_tray.start())
+        self.assertTrue(no_tray.on_window_closing())
+
+        # With pystray -> detached tray + minimize-to-tray + restore-before-show + clean quit
+        tray = jarvis_gui.SystemTrayController(
+            window=win,
+            manager=mgr,  # type: ignore[arg-type]
+            repo_root=REPO_ROOT,
+            pystray_mod=FakePystray,
+            pil_image_mod=FakePil,
+        )
+        self.assertTrue(tray.start())
+        self.assertTrue(tray.active)
+        self.assertFalse(tray.is_quitting)
+
+        # Closing window hides to tray and cancels destruction
+        self.assertFalse(tray.on_window_closing())
+        self.assertFalse(tray.is_visible)
+        self.assertEqual(calls[-1], "hide")
+
+        # Toggling back calls restore() BEFORE show()
+        tray.toggle_window()
+        self.assertTrue(tray.is_visible)
+        self.assertEqual(calls[-2:], ["restore", "show"])
+
+        # Quit stops tray, stops manager, destroys window, and unlocks closing
+        tray.quit_app()
+        self.assertTrue(tray.is_quitting)
+        self.assertFalse(tray.active)
+        self.assertTrue(mgr.stopped)
+        self.assertIn("icon_stop", calls)
+        self.assertIn("manager_stop", calls)
+        self.assertIn("destroy", calls)
+        self.assertTrue(tray.on_window_closing())
+
+    def test_create_shortcut_generates_hidden_vbs_and_windows_shortcut_script(self) -> None:
+        import create_shortcut
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "assets").mkdir()
+            ico = root / "assets" / "jarvis_circle.ico"
+            ico.write_bytes(b"fake-ico")
+
+            vbs_content = create_shortcut.build_vbs_launcher_content(
+                repo_root=root,
+                python_exe=r"C:\Python311\pythonw.exe",
+            )
+            self.assertIn('WshShell.CurrentDirectory = ProjectDir', vbs_content)
+            self.assertIn('WshShell.Run Cmd, 0, False', vbs_content)
+            self.assertIn('pythonw.exe', vbs_content)
+            self.assertIn('jarvis_gui.py', vbs_content)
+
+            vbs_path = create_shortcut.write_vbs_launcher(
+                repo_root=root,
+                python_exe=r"C:\Python311\pythonw.exe",
+            )
+            self.assertTrue(vbs_path.is_file())
+
+            shortcut_vbs = create_shortcut.build_shortcut_creator_vbs(
+                vbs_launcher_path=vbs_path,
+                working_dir=root,
+                icon_path=ico,
+            )
+            self.assertIn("J.A.R.V.I.S.lnk", shortcut_vbs)
+            self.assertIn("Launch_JARVIS.vbs", shortcut_vbs)
+            self.assertIn("jarvis_circle.ico", shortcut_vbs)
+            self.assertIn('WshShell.SpecialFolders("Desktop")', shortcut_vbs)
+
 
 if __name__ == "__main__":
     unittest.main()

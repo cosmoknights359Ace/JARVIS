@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, GenerateContentResponse } from '@google/genai';
 import {
+  SLIDE_THEMES,
   generateSlideDeck,
   regenerateSingleSlide,
   searchWebImages,
@@ -12,15 +13,25 @@ import {
 } from './server/slidesEngine.ts';
 import {
   buildPassiveChatSystemInstruction,
+  extractJsonPayload,
   resolveAvailableOllamaModel
 } from './server/localJsonUtils.ts';
+import {
+  isGenericNumberedTitle,
+  normalizeSlideItem,
+  resolveTargetSlideCount,
+  sanitizeSlideText,
+  validateDeckJson
+} from './server/slidesUtils.ts';
 import {
   applyConciseThinkingHint,
   buildOllamaChatOptions,
   consumeOllamaNdjson,
+  isCodingRouteRequest,
   isQwen35Model,
   pickWarmUpModel,
-  resolveChatOllamaNumCtx
+  resolveChatOllamaNumCtx,
+  shouldUnloadPreviousOllamaModel
 } from './server/ollamaStreamUtils.ts';
 import {
   initHardwareProfile,
@@ -30,8 +41,10 @@ import {
   type HardwareProfile,
   formatHardwareReadout,
   getModelFitBadge,
+  isCoderModelName,
   isEmbeddingOrNonChatModel,
   resolveModelParamsB,
+  resolveTierNumCtx,
   selectBestModelForTier,
   supportsThinkingModel,
   supportsVisionModel
@@ -47,7 +60,12 @@ import {
   consumeOllamaPullNdjson,
   resolveSafeOllamaHost
 } from './server/modelManagerUtils.ts';
-import type { ModelFitBadge } from './src/types.ts';
+import type {
+  ModelFitBadge,
+  SlideAudience,
+  SlideDeck,
+  SlideThemeId
+} from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -294,6 +312,466 @@ let warmUpState: WarmUpState = {
   completedAt: null
 };
 
+// Tracks the most recently loaded Ollama model in memory for the Portable VRAM Swap Guard
+let lastActiveModel: string | null = null;
+
+/**
+ * Portable VRAM Swap Guard (< 8 GB VRAM / CPU tiers):
+ * Isolated inside its own try/catch with a strict 2500ms abort timeout so a slow
+ * or failing `keep_alive: 0` unload ping can never abort or throw out of Xslide or Chat.
+ */
+async function swapUnloadPreviousModelIfNeeded(
+  cleanHost: string,
+  nextModel: string,
+  hardware: HardwareProfile
+): Promise<void> {
+  try {
+    const prevModel = lastActiveModel;
+    if (!shouldUnloadPreviousOllamaModel(prevModel, nextModel, hardware) || !prevModel) {
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      await fetch(`${cleanHost}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: prevModel,
+          messages: [],
+          keep_alive: 0
+        }),
+        signal: ctrl.signal
+      });
+    } catch {
+      // Strictly non-fatal: proceed immediately with loading the requested model
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Isolated guard: never propagate errors to callers
+  }
+}
+
+const XSLIDE_OLLAMA_TIMEOUT_MS = 180000;
+const XSLIDE_DEDICATED_VISION_RE = /llama[^:]*vision|llava|moondream|bakllava|qwen3-vl|qwen2\.5-vl|minicpm-v|internvl/i;
+
+function isOllamaConnectionError(err: any): boolean {
+  const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+  if (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ECONNRESET'
+  ) {
+    return true;
+  }
+  const msg = String(err?.cause?.message || err?.message || '').toUpperCase();
+  return (
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('EHOSTUNREACH') ||
+    msg.includes('ECONNRESET')
+  );
+}
+
+interface XslideOllamaProbeResult {
+  offline: boolean;
+  httpError?: { status: number; message: string };
+  chatDescriptors: OllamaInstalledModelDetail[];
+}
+
+async function probeOllamaForXslide(
+  cleanHost: string,
+  hardware: HardwareProfile
+): Promise<XslideOllamaProbeResult> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1500);
+  try {
+    const res = await fetch(`${cleanHost}/api/tags`, {
+      method: 'GET',
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      let detail = res.statusText || 'Failed to query installed models.';
+      try {
+        const text = await res.text();
+        if (text.trim()) {
+          const parsed = JSON.parse(text);
+          detail = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error.trim() : text.trim().slice(0, 200);
+        }
+      } catch {
+        // ignore parse failure
+      }
+      return {
+        offline: false,
+        httpError: { status: 502, message: `Ollama error (${res.status}): ${detail}` },
+        chatDescriptors: []
+      };
+    }
+
+    const data: any = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      return {
+        offline: false,
+        httpError: { status: 502, message: 'Ollama returned invalid JSON from /api/tags.' },
+        chatDescriptors: []
+      };
+    }
+
+    const rawModels = Array.isArray(data.models) ? data.models : [];
+    const validRaw = rawModels.filter((m: any) => typeof m?.name === 'string' && m.name.trim());
+    const modelDetails: OllamaInstalledModelDetail[] = await Promise.all(
+      validRaw.map(async (m: any) => {
+        const name = String(m.name).trim();
+        const sizeBytes = typeof m.size === 'number' && Number.isFinite(m.size) ? m.size : null;
+        const modifiedAt = typeof m.modified_at === 'string' ? m.modified_at : undefined;
+        let parameterSize =
+          typeof m?.details?.parameter_size === 'string' && m.details.parameter_size.trim()
+            ? m.details.parameter_size.trim()
+            : undefined;
+        let quantizationLevel =
+          typeof m?.details?.quantization_level === 'string' && m.details.quantization_level.trim()
+            ? m.details.quantization_level.trim()
+            : undefined;
+
+        const showMeta = await fetchOllamaShowMetadata(cleanHost, name, modifiedAt);
+        const capabilities = showMeta?.capabilities;
+        if (!parameterSize && showMeta?.parameterSize) {
+          parameterSize = showMeta.parameterSize;
+        }
+        if (!quantizationLevel && showMeta?.quantizationLevel) {
+          quantizationLevel = showMeta.quantizationLevel;
+        }
+
+        const paramSizeB = resolveModelParamsB({ name, parameterSize, sizeBytes });
+        const isChat = !isEmbeddingOrNonChatModel(name, capabilities);
+        const supportsThinking = isChat && supportsThinkingModel(name, capabilities);
+        const supportsVision = isChat && supportsVisionModel(name, capabilities);
+        const tierBadge = getModelFitBadge({ name, paramSizeB, parameterSize, sizeBytes }, hardware);
+
+        return {
+          name,
+          paramSizeB,
+          sizeBytes,
+          size: sizeBytes,
+          tierBadge,
+          supportsThinking,
+          supportsVision,
+          isChat,
+          capabilities,
+          modifiedAt,
+          parameterSize,
+          quantizationLevel
+        };
+      })
+    );
+
+    return {
+      offline: false,
+      chatDescriptors: modelDetails.filter((m) => m.isChat)
+    };
+  } catch (err: any) {
+    clearTimeout(timer);
+    if (err?.name === 'AbortError' || isOllamaConnectionError(err)) {
+      return { offline: true, chatDescriptors: [] };
+    }
+    return { offline: true, chatDescriptors: [] };
+  }
+}
+
+function matchInstalledTag(
+  candidates: OllamaInstalledModelDetail[],
+  target: string
+): OllamaInstalledModelDetail | undefined {
+  const lower = target.trim().toLowerCase();
+  if (!lower) return undefined;
+  const exact = candidates.find((m) => m.name.toLowerCase() === lower);
+  if (exact) return exact;
+  if (!lower.includes(':')) {
+    return candidates.find(
+      (m) => m.name.toLowerCase() === `${lower}:latest` || m.name.toLowerCase().startsWith(`${lower}:`)
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Validates requested Xslide model against `/api/tags`.
+ * If `'auto'`, empty, or not installed (e.g. stale `vai-doc:latest`), resolves to the
+ * best installed Optimal general model: `qwen3:4b` -> `qwen3.5:2b` -> `qwen3.5:4b` -> first installed chat model.
+ */
+function resolveXslideInstalledModel(
+  requestedModel: unknown,
+  chatDescriptors: OllamaInstalledModelDetail[],
+  hardware: HardwareProfile
+): OllamaInstalledModelDetail | null {
+  if (chatDescriptors.length === 0) return null;
+
+  const nonVision = chatDescriptors.filter((m) => !XSLIDE_DEDICATED_VISION_RE.test(m.name));
+  const pool = nonVision.length > 0 ? nonVision : chatDescriptors;
+
+  const req = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  if (req && req.toLowerCase() !== 'auto') {
+    const installed = matchInstalledTag(pool, req) || matchInstalledTag(chatDescriptors, req);
+    if (installed) {
+      return installed;
+    }
+  }
+
+  const preferredOrder = ['qwen3:4b', 'qwen3.5:2b', 'qwen3.5:4b'];
+  const optimalPool = pool.filter(
+    (m) => m.tierBadge === 'Optimal' || getModelFitBadge(m, hardware) === 'Optimal'
+  );
+
+  for (const pref of preferredOrder) {
+    const match = matchInstalledTag(optimalPool, pref);
+    if (match) return match;
+  }
+
+  const optimalGeneral = optimalPool.find((m) => !isCoderModelName(m.name));
+  if (optimalGeneral) return optimalGeneral;
+  if (optimalPool[0]) return optimalPool[0];
+
+  for (const pref of preferredOrder) {
+    const match = matchInstalledTag(pool, pref);
+    if (match) return match;
+  }
+
+  const anyGeneral = pool.find((m) => !isCoderModelName(m.name));
+  return anyGeneral || pool[0] || chatDescriptors[0] || null;
+}
+
+function buildXslideDeckPrompt(
+  params: {
+    topic: string;
+    audience: SlideAudience;
+    contextNotes: string;
+    includeMemory: boolean;
+    memory: Record<string, string>;
+  },
+  targetCount: number,
+  correctiveIssues?: string[]
+): { system: string; user: string } {
+  const audienceStyle: Record<SlideAudience, string> = {
+    executive:
+      'Executive leadership briefing: sharp strategic takeaways, clear business impact, and concrete operational trade-offs.',
+    technical:
+      'Engineering & architecture audience: exact definitions, formulas, Big-O complexity bounds, protocols, and real system trade-offs rather than vague summaries.',
+    educational:
+      'Educational & structured teaching style: progressive concept build-up, exact definitions, formulas/mechanisms, and memorable concrete examples.',
+    pitch:
+      'Persuasive stakeholder pitch: sharp problem framing, concrete mechanism of the solution, and realistic execution milestones.'
+  };
+
+  const wantsTable = /\b(table|compar(?:e|ison)|matrix|vs\.?|versus|benchmark|trade-?offs?)\b/i.test(
+    `${params.topic} ${params.contextNotes || ''}`
+  );
+
+  const system = `You are J.A.R.V.I.S Slides, a precision presentation architect.
+Strict Rules:
+1. EXACT SLIDE COUNT: Output EXACTLY ${targetCount} slides in the "slides" array—no more, no fewer. Do NOT append extra "Benchmark" or "Summary" slides beyond ${targetCount}.
+2. DESCRIPTIVE TITLES & SHORT KICKERS:
+   - Every slide's "title" MUST be a real, descriptive heading (3-7 words) capturing that slide's core takeaway. NEVER output generic numbered titles like "Slide 1", "Slide 2", "Slide 3", or "Page 2".
+   - Restrict "kicker" (eyebrow) to a short 1-3 word section tag (e.g., "Architecture", "Trade-Offs", "Key Metrics")—NEVER put the main slide title or a full sentence in "kicker".
+3. AUDIENCE & TECHNICAL DEPTH: ${audienceStyle[params.audience] || audienceStyle.executive} For technical topics, include exact definitions, formulas, complexity bounds (e.g. Big-O), and concrete trade-offs rather than vague summaries.
+4. ANTI-REPETITION: Never repeat the same fact, metric, or bullet point across different slides. Every slide must cover a distinct angle or subtopic.
+5. GROUNDING & ZERO PLACEHOLDERS: Prioritize facts from CONTEXT_NOTES and MEMORY_BANK when provided. Never fabricate fake revenue, citations, or statistics. Never write generic placeholder text like "Core insights on..." or "Walk the audience through...".
+6. SLIDE LAYOUTS & VARIETY:
+   - Slide 1 MUST use "layout": "title" with a compelling "title" and "subtitle".
+   - Use "layout": "table" with "headers": [string, ...] (2-5 columns) and "rows": [[string, ...], ...] (2-6 rows) whenever comparing multi-attribute metrics or benchmarks${wantsTable ? ' (REQUIRED: include at least one "table" slide for this prompt)' : ''}.
+   - Use "layout": "two_column" for side-by-side comparisons (e.g., Pros vs. Cons, Approach A vs. B, Before vs. After) with concise "leftTitle", "bullets" (left side), "rightTitle", and "secondaryBullets" (right side).
+   - Use "layout": "key_takeaway" for the final/closing synthesis slide (or major milestone wrap-up) with a bold 1-2 sentence "takeaway" callout statement plus 2-3 crisp closing action items in "bullets".
+   - Use "bullets", "split_image", or "stat_highlight" for remaining slides so consecutive slides vary visually.
+   - Keep bullets concise and information-dense (3-5 bullets per slide, max 18 words each).
+7. SPEAKER NOTES: Every single slide MUST include a non-empty "speaker_notes" string written as 2-3 natural, properly punctuated spoken sentences that add context for a presenter—NEVER mash raw bullet points together and NEVER start with a "Slide 1:" / "Slide 2:" prefix. Also include a clean 2-5 word English "imageQuery" for Wikimedia Commons.
+8. STRICT JSON: Output ONLY valid JSON with properly escaped quotes (\\") inside strings and zero trailing commas, matching:
+{
+  "title": string,
+  "subtitle": string,
+  "slides": [
+    {
+      "layout": "title" | "bullets" | "split_image" | "two_column" | "stat_highlight" | "table" | "key_takeaway",
+      "kicker": string,
+      "title": string,
+      "subtitle": string,
+      "leftTitle": string,
+      "rightTitle": string,
+      "takeaway": string,
+      "bullets": string[],
+      "secondaryBullets": string[],
+      "headers": string[],
+      "rows": string[][],
+      "highlightStat": { "value": string, "label": string },
+      "speaker_notes": string,
+      "imageQuery": string
+    }
+  ]
+}`;
+
+  const memLines = params.includeMemory
+    ? Object.entries(params.memory || {}).map(([k, v]) => `- ${k}: ${v}`)
+    : [];
+
+  const userObj: Record<string, unknown> = {
+    TOPIC: params.topic.trim(),
+    EXACT_SLIDE_COUNT: targetCount,
+    AUDIENCE: params.audience,
+    CONTEXT_NOTES: params.contextNotes?.trim() || '(none provided)',
+    MEMORY_BANK: memLines.length > 0 ? memLines : ['(not included)']
+  };
+
+  if (correctiveIssues && correctiveIssues.length > 0) {
+    userObj.CORRECTION_REQUIRED = `Your previous JSON failed validation. Fix ALL of these issues and return the complete valid JSON with EXACTLY ${targetCount} slides: ${correctiveIssues.join(' | ')}`;
+  }
+
+  return { system, user: JSON.stringify(userObj, null, 2) };
+}
+
+type XslideOllamaCallResult =
+  | { ok: true; data: any; modelUsed: string }
+  | { ok: false; kind: 'offline' | 'timeout' | 'http' | 'invalid_json'; statusCode: number; error: string };
+
+async function callXslideOllamaJson(
+  cleanHost: string,
+  selectedDescriptor: OllamaInstalledModelDetail,
+  hardware: HardwareProfile,
+  system: string,
+  user: string,
+  keepAliveMinutes: number
+): Promise<XslideOllamaCallResult> {
+  const effectiveModel = selectedDescriptor.name;
+  const numCtx = Math.min(4096, resolveTierNumCtx(selectedDescriptor, hardware));
+
+  const chatCtrl = new AbortController();
+  const chatTimer = setTimeout(() => chatCtrl.abort(), XSLIDE_OLLAMA_TIMEOUT_MS);
+
+  try {
+    // CRITICAL: top-level `think: false` (never inside `options`) + `format: "json"`
+    const res = await fetch(`${cleanHost}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: chatCtrl.signal,
+      body: JSON.stringify({
+        model: effectiveModel,
+        stream: false,
+        think: false,
+        format: 'json',
+        keep_alive: `${Number(keepAliveMinutes) || 30}m`,
+        options: {
+          temperature: 0.3,
+          presence_penalty: 0,
+          repeat_penalty: 1.05,
+          num_predict: 3072,
+          num_ctx: numCtx
+        },
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user }
+        ]
+      })
+    });
+    clearTimeout(chatTimer);
+
+    if (!res.ok) {
+      let detail = res.statusText || 'Request failed';
+      try {
+        const bodyText = await res.text();
+        if (bodyText.trim()) {
+          try {
+            const errJson = JSON.parse(bodyText);
+            if (typeof errJson?.error === 'string' && errJson.error.trim()) {
+              detail = errJson.error.trim();
+            } else {
+              detail = bodyText.trim().slice(0, 240);
+            }
+          } catch {
+            detail = bodyText.trim().slice(0, 240);
+          }
+        }
+      } catch {
+        // ignore body read error
+      }
+      return {
+        ok: false,
+        kind: 'http',
+        statusCode: 502,
+        error: `Ollama error (${res.status}): ${detail}`
+      };
+    }
+
+    let payload: any;
+    try {
+      payload = await res.json();
+    } catch {
+      return {
+        ok: false,
+        kind: 'invalid_json',
+        statusCode: 502,
+        error: `Model "${effectiveModel}" returned invalid JSON.`
+      };
+    }
+
+    if (typeof payload?.error === 'string' && payload.error.trim()) {
+      return {
+        ok: false,
+        kind: 'http',
+        statusCode: 502,
+        error: `Ollama error: ${payload.error.trim()}`
+      };
+    }
+
+    const rawContent = payload?.message?.content;
+    if (typeof rawContent !== 'string' || !rawContent.trim()) {
+      return {
+        ok: false,
+        kind: 'invalid_json',
+        statusCode: 502,
+        error: `Model "${effectiveModel}" returned invalid JSON (empty response).`
+      };
+    }
+
+    const parsed = extractJsonPayload(rawContent);
+    if (!parsed || typeof parsed !== 'object') {
+      return {
+        ok: false,
+        kind: 'invalid_json',
+        statusCode: 502,
+        error: `Model "${effectiveModel}" returned invalid JSON.`
+      };
+    }
+
+    return { ok: true, data: parsed, modelUsed: effectiveModel };
+  } catch (err: any) {
+    clearTimeout(chatTimer);
+    if (err?.name === 'AbortError') {
+      return {
+        ok: false,
+        kind: 'timeout',
+        statusCode: 504,
+        error: 'Xslide generation timed out after 180s.'
+      };
+    }
+    if (isOllamaConnectionError(err)) {
+      return {
+        ok: false,
+        kind: 'offline',
+        statusCode: 503,
+        error: 'Local Ollama connection failed.'
+      };
+    }
+    return {
+      ok: false,
+      kind: 'http',
+      statusCode: 502,
+      error: `Ollama request failed: ${err?.message || 'Unknown network error'}`
+    };
+  }
+}
+
 /**
  * Silent, non-blocking background warm-up for local Ollama on server startup.
  * Loads the resolved default general model into memory (keep_alive: "30m", empty prompt)
@@ -344,6 +822,7 @@ async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 35000);
   try {
+    await swapUnloadPreviousModelIfNeeded(cleanHost, targetModel, hardware);
     const res = await fetch(`${cleanHost}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -358,6 +837,9 @@ async function warmUpLocalOllama(host = process.env.OLLAMA_HOST || 'http://127.0
       }),
       signal: controller.signal
     });
+    if (res.ok) {
+      lastActiveModel = targetModel;
+    }
     warmUpState = {
       status: res.ok ? 'ready' : 'failed',
       model: targetModel,
@@ -622,6 +1104,9 @@ async function startServer() {
         return;
       }
 
+      if (lastActiveModel && lastActiveModel.toLowerCase() === rawModel.toLowerCase()) {
+        lastActiveModel = null;
+      }
       res.json({ deleted: true, model: rawModel });
     } catch {
       clearTimeout(timeout);
@@ -800,13 +1285,20 @@ async function startServer() {
             format === 'json' ||
             (Boolean(format) && typeof format === 'object') ||
             /\b(?:json|json\s+schema|json\s+object|json\s+array)\b/i.test(lowerPrompt);
+          const isCodingRoute =
+            isCodingPrompt ||
+            isCodingRouteRequest(
+              prompt,
+              Array.isArray(history) ? history : undefined,
+              selectedDescriptor
+            );
           const ollamaOptions = buildOllamaChatOptions({
             model: selectedDescriptor,
             thinkEnabled: enableThinking,
             requestedTemperature: temperature,
             requestedMaxTokens: maxTokens,
             hardware,
-            isCoding: isCodingPrompt,
+            isCoding: isCodingRoute,
             isJson: isJsonRequest,
             hasImages
           });
@@ -824,6 +1316,14 @@ async function startServer() {
               : []),
             finalUserMsg
           ];
+
+          await swapUnloadPreviousModelIfNeeded(cleanHost, effectiveModel, hardware);
+          if (clientClosed) {
+            clearTimeout(stallTimer);
+            upstreamAbort.signal.removeEventListener('abort', onUpstreamAbort);
+            return;
+          }
+          lastActiveModel = effectiveModel;
 
           // CRITICAL: `think` MUST be a top-level field in Ollama `/api/chat` (never inside `options`)
           const ollamaRes = await fetch(`${cleanHost}/api/chat`, {
@@ -1169,6 +1669,9 @@ async function startServer() {
                 ? requestedVision
                 : 'qwen3.5:2b');
 
+            await swapUnloadPreviousModelIfNeeded(cleanHost, effectiveVisionModel, hardware);
+            lastActiveModel = effectiveVisionModel;
+
             const ctrl = new AbortController();
             const tId = setTimeout(() => ctrl.abort(), 45000);
             const visionOptions = isQwen35Model(effectiveVisionModel)
@@ -1264,31 +1767,201 @@ async function startServer() {
         keepAliveMinutes = 30
       } = req.body || {};
 
-      if (!topic || typeof topic !== 'string' || !topic.trim()) {
+      const cleanTopic = typeof topic === 'string' ? topic.trim() : '';
+      if (!cleanTopic) {
         res.status(400).json({ error: 'Presentation topic is required.' });
         return;
       }
 
-      const result = await generateSlideDeck(
+      const safeAudience: SlideAudience =
+        audience === 'technical' || audience === 'educational' || audience === 'pitch'
+          ? audience
+          : 'executive';
+      const safeThemeId: SlideThemeId = (SLIDE_THEMES as Record<string, unknown>)[themeId]
+        ? (themeId as SlideThemeId)
+        : 'obsidian-orange';
+      const safeNotes = typeof contextNotes === 'string' ? contextNotes : '';
+      const safeIncludeMemory = Boolean(includeMemory);
+      const safeMemory: Record<string, string> = memory && typeof memory === 'object' ? memory : {};
+      const safeKeepAlive = Number(keepAliveMinutes) || 30;
+      const safeSlideCount = Number(slideCount) || 8;
+      const started = Date.now();
+      const hardware = getCachedHardwareProfile();
+      const safeHost = resolveSafeOllamaHost(ollamaHost);
+
+      const probe = safeHost.ok
+        ? await probeOllamaForXslide(safeHost.host, hardware)
+        : { offline: true, chatDescriptors: [] };
+
+      if (probe.offline) {
+        const aiClient = getAiClient();
+        if (!aiClient) {
+          res.status(503).json({
+            error:
+              'Local Ollama is offline and no GEMINI_API_KEY is configured. Start Ollama locally or configure GEMINI_API_KEY in Settings > Secrets.'
+          });
+          return;
+        }
+        const fallbackResult = await generateSlideDeck(
+          {
+            topic: cleanTopic,
+            slideCount: safeSlideCount,
+            audience: safeAudience,
+            themeId: safeThemeId,
+            contextNotes: safeNotes,
+            includeMemory: safeIncludeMemory,
+            memory: safeMemory,
+            modelName,
+            ollamaHost: 'http://127.0.0.1:1',
+            keepAliveMinutes: safeKeepAlive
+          },
+          aiClient
+        );
+        res.json(fallbackResult);
+        return;
+      }
+
+      if (probe.httpError) {
+        res.status(probe.httpError.status).json({ error: probe.httpError.message });
+        return;
+      }
+
+      const selectedDescriptor = resolveXslideInstalledModel(
+        modelName,
+        probe.chatDescriptors,
+        hardware
+      );
+      if (!selectedDescriptor) {
+        res.status(502).json({
+          error:
+            'Local Ollama is running, but no chat models are installed. Open Manage Models to pull qwen3:4b or qwen3.5:2b.'
+        });
+        return;
+      }
+
+      await swapUnloadPreviousModelIfNeeded(safeHost.host, selectedDescriptor.name, hardware);
+      lastActiveModel = selectedDescriptor.name;
+
+      const { count } = resolveTargetSlideCount(cleanTopic, safeSlideCount);
+      const initialPrompt = buildXslideDeckPrompt(
         {
-          topic: topic.trim(),
-          slideCount: Number(slideCount) || 8,
-          audience:
-            audience === 'technical' || audience === 'educational' || audience === 'pitch'
-              ? audience
-              : 'executive',
-          themeId,
-          contextNotes: typeof contextNotes === 'string' ? contextNotes : '',
-          includeMemory: Boolean(includeMemory),
-          memory: memory && typeof memory === 'object' ? memory : {},
-          modelName,
-          ollamaHost,
-          keepAliveMinutes: Number(keepAliveMinutes) || 30
+          topic: cleanTopic,
+          audience: safeAudience,
+          contextNotes: safeNotes,
+          includeMemory: safeIncludeMemory,
+          memory: safeMemory
         },
-        getAiClient()
+        count
       );
 
-      res.json(result);
+      const firstCall = await callXslideOllamaJson(
+        safeHost.host,
+        selectedDescriptor,
+        hardware,
+        initialPrompt.system,
+        initialPrompt.user,
+        safeKeepAlive
+      );
+
+      if (firstCall.ok === false) {
+        if (firstCall.kind === 'offline') {
+          const aiClient = getAiClient();
+          if (aiClient) {
+            const fallbackResult = await generateSlideDeck(
+              {
+                topic: cleanTopic,
+                slideCount: safeSlideCount,
+                audience: safeAudience,
+                themeId: safeThemeId,
+                contextNotes: safeNotes,
+                includeMemory: safeIncludeMemory,
+                memory: safeMemory,
+                modelName,
+                ollamaHost: 'http://127.0.0.1:1',
+                keepAliveMinutes: safeKeepAlive
+              },
+              aiClient
+            );
+            res.json(fallbackResult);
+            return;
+          }
+        }
+        res.status(firstCall.statusCode).json({ error: firstCall.error });
+        return;
+      }
+
+      let parsed = firstCall.data;
+      if (!Array.isArray(parsed?.slides) || parsed.slides.length === 0) {
+        res.status(502).json({
+          error: `Model "${selectedDescriptor.name}" returned invalid JSON (missing "slides" array).`
+        });
+        return;
+      }
+
+      const check = validateDeckJson(parsed, count);
+      if (!check.valid) {
+        const retryPrompt = buildXslideDeckPrompt(
+          {
+            topic: cleanTopic,
+            audience: safeAudience,
+            contextNotes: safeNotes,
+            includeMemory: safeIncludeMemory,
+            memory: safeMemory
+          },
+          count,
+          check.issues
+        );
+        const retryCall = await callXslideOllamaJson(
+          safeHost.host,
+          selectedDescriptor,
+          hardware,
+          retryPrompt.system,
+          retryPrompt.user,
+          safeKeepAlive
+        );
+        if (retryCall.ok && Array.isArray(retryCall.data?.slides) && retryCall.data.slides.length > 0) {
+          const retryCheck = validateDeckJson(retryCall.data, count);
+          if (
+            retryCheck.valid ||
+            Math.abs(retryCall.data.slides.length - count) < Math.abs(parsed.slides.length - count) ||
+            retryCheck.issues.length < check.issues.length
+          ) {
+            parsed = retryCall.data;
+          }
+        }
+      }
+
+      const normalizedSlides = (parsed.slides as any[])
+        .slice(0, count)
+        .map((s, idx) => normalizeSlideItem(s, idx, cleanTopic));
+
+      const now = new Date().toISOString();
+      const rawDeckTitle = sanitizeSlideText(parsed?.title, 120);
+      const deckTitle =
+        rawDeckTitle && !isGenericNumberedTitle(rawDeckTitle)
+          ? rawDeckTitle
+          : normalizedSlides[0]?.title || cleanTopic;
+      const deckSubtitle =
+        sanitizeSlideText(parsed?.subtitle, 180) || normalizedSlides[0]?.subtitle || '';
+
+      const deck: SlideDeck = {
+        id: `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: deckTitle,
+        subtitle: deckSubtitle,
+        topic: cleanTopic,
+        themeId: safeThemeId,
+        audience: safeAudience,
+        provider: 'ollama',
+        model: selectedDescriptor.name,
+        createdAt: now,
+        updatedAt: now,
+        slides: normalizedSlides
+      };
+
+      res.json({
+        deck,
+        elapsedMs: Math.max(1, Date.now() - started)
+      });
     } catch (error: any) {
       console.error('Slides generate error:', error);
       res.status(500).json({ error: error?.message || 'Failed to generate presentation deck.' });
@@ -1316,24 +1989,169 @@ async function startServer() {
         return;
       }
 
-      const result = await regenerateSingleSlide(
+      const safeKeepAlive = Number(keepAliveMinutes) || 30;
+      const hardware = getCachedHardwareProfile();
+      const safeHost = resolveSafeOllamaHost(ollamaHost);
+
+      const probe = safeHost.ok
+        ? await probeOllamaForXslide(safeHost.host, hardware)
+        : { offline: true, chatDescriptors: [] };
+
+      if (probe.offline) {
+        const aiClient = getAiClient();
+        if (!aiClient) {
+          res.status(503).json({
+            error:
+              'Local Ollama is offline and no GEMINI_API_KEY is configured. Start Ollama locally or configure GEMINI_API_KEY in Settings > Secrets.'
+          });
+          return;
+        }
+        const fallbackResult = await regenerateSingleSlide(
+          {
+            deckTitle,
+            topic,
+            audience,
+            slide,
+            slideIndex: Number(slideIndex) || 0,
+            totalSlides: Number(totalSlides) || 1,
+            instruction,
+            contextNotes,
+            modelName,
+            ollamaHost: 'http://127.0.0.1:1',
+            keepAliveMinutes: safeKeepAlive
+          },
+          aiClient
+        );
+        res.json(fallbackResult);
+        return;
+      }
+
+      if (probe.httpError) {
+        res.status(probe.httpError.status).json({ error: probe.httpError.message });
+        return;
+      }
+
+      const selectedDescriptor = resolveXslideInstalledModel(
+        modelName,
+        probe.chatDescriptors,
+        hardware
+      );
+      if (!selectedDescriptor) {
+        res.status(502).json({
+          error:
+            'Local Ollama is running, but no chat models are installed. Open Manage Models to pull qwen3:4b or qwen3.5:2b.'
+        });
+        return;
+      }
+
+      await swapUnloadPreviousModelIfNeeded(safeHost.host, selectedDescriptor.name, hardware);
+      lastActiveModel = selectedDescriptor.name;
+
+      const system = `You are J.A.R.V.I.S Slides. Rewrite and improve ONE presentation slide accurately without hallucinations or filler.
+- "title" MUST be a real, descriptive 3-7 word heading—never generic numbered titles like "Slide 2" or "Page 3".
+- Keep "kicker" to a short 1-3 word section tag, never the main slide title.
+- For technical topics, include exact definitions, formulas, complexity bounds, and concrete trade-offs.
+- Support "table" layout with "headers" and "rows" when comparing concepts/metrics, "two_column" with "leftTitle"/"rightTitle" for side-by-side comparisons, and "key_takeaway" with a prominent "takeaway" callout for summary/closing slides.
+- Keep bullets concise (3-5 bullets, max 18 words each), write "speaker_notes" as 2-3 natural, properly punctuated spoken sentences (never concatenated raw bullets or a "Slide N:" prefix), and output a clean 2-5 word English "imageQuery" for Wikimedia Commons.
+Return ONLY valid JSON:
+{
+  "layout": "title" | "bullets" | "split_image" | "two_column" | "stat_highlight" | "table" | "key_takeaway",
+  "kicker": string,
+  "title": string,
+  "subtitle": string,
+  "leftTitle": string,
+  "rightTitle": string,
+  "takeaway": string,
+  "bullets": string[],
+  "secondaryBullets": string[],
+  "headers": string[],
+  "rows": string[][],
+  "highlightStat": { "value": string, "label": string },
+  "speaker_notes": string,
+  "imageQuery": string
+}`;
+
+      const user = JSON.stringify(
         {
-          deckTitle,
-          topic,
-          audience,
-          slide,
-          slideIndex: Number(slideIndex) || 0,
-          totalSlides: Number(totalSlides) || 1,
-          instruction,
-          contextNotes,
-          modelName,
-          ollamaHost,
-          keepAliveMinutes: Number(keepAliveMinutes) || 30
+          DECK_TITLE: deckTitle,
+          TOPIC: topic,
+          AUDIENCE: audience,
+          SLIDE_POSITION: `${(Number(slideIndex) || 0) + 1} of ${Number(totalSlides) || 1}`,
+          CURRENT_SLIDE: {
+            layout: slide.layout,
+            kicker: slide.kicker,
+            title: slide.title,
+            subtitle: slide.subtitle || '',
+            leftTitle: slide.leftTitle || '',
+            rightTitle: slide.rightTitle || '',
+            takeaway: slide.takeaway || '',
+            bullets: slide.bullets,
+            secondaryBullets: slide.secondaryBullets || [],
+            headers: slide.table?.headers || [],
+            rows: slide.table?.rows || [],
+            speaker_notes: slide.speakerNotes
+          },
+          REFINEMENT_INSTRUCTION:
+            String(instruction || '').trim() || 'Make this slide sharper, clearer, and more technically concrete.',
+          CONTEXT_NOTES: String(contextNotes || '').trim() || '(none)'
         },
-        getAiClient()
+        null,
+        2
       );
 
-      res.json(result);
+      const call = await callXslideOllamaJson(
+        safeHost.host,
+        selectedDescriptor,
+        hardware,
+        system,
+        user,
+        safeKeepAlive
+      );
+
+      if (call.ok === false) {
+        if (call.kind === 'offline') {
+          const aiClient = getAiClient();
+          if (aiClient) {
+            const fallbackResult = await regenerateSingleSlide(
+              {
+                deckTitle,
+                topic,
+                audience,
+                slide,
+                slideIndex: Number(slideIndex) || 0,
+                totalSlides: Number(totalSlides) || 1,
+                instruction,
+                contextNotes,
+                modelName,
+                ollamaHost: 'http://127.0.0.1:1',
+                keepAliveMinutes: safeKeepAlive
+              },
+              aiClient
+            );
+            res.json(fallbackResult);
+            return;
+          }
+        }
+        res.status(call.statusCode).json({ error: call.error });
+        return;
+      }
+
+      if (typeof call.data?.title !== 'string') {
+        res.status(502).json({
+          error: `Model "${selectedDescriptor.name}" returned invalid JSON for slide refinement.`
+        });
+        return;
+      }
+
+      const normalized = normalizeSlideItem(call.data, Number(slideIndex) || 0, topic);
+      normalized.id = slide.id;
+      normalized.image = slide.image || null;
+
+      res.json({
+        slide: normalized,
+        provider: 'ollama',
+        model: selectedDescriptor.name
+      });
     } catch (error: any) {
       console.error('Slides regenerate error:', error);
       res.status(500).json({ error: error?.message || 'Failed to regenerate slide.' });

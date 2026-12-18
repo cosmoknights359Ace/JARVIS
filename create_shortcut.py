@@ -27,7 +27,7 @@ from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parent
 VBS_FILENAME = "Launch_JARVIS.vbs"
-SHORTCUT_NAME = "JARVIS.lnk"
+SHORTCUT_NAME = "J.A.R.V.I.S.lnk"
 ICO_REL_PATH = Path("assets") / "jarvis_circle.ico"
 PNG_REL_PATH = Path("assets") / "jarvis_circle.png"
 
@@ -41,11 +41,17 @@ def _escape_vbs_string(value: str) -> str:
 def resolve_silent_python_executable(repo_root: Path = REPO_ROOT) -> str:
     """
     Resolves the best Python executable for silent desktop launch on Windows:
-      1. Project-local virtual environment `pythonw.exe` (if present)
-      2. Sibling `pythonw.exe` next to the current `sys.executable`
+      1. Sibling `pythonw.exe` next to the current `sys.executable`
+      2. Project-local virtual environment `pythonw.exe` (if present)
       3. `pythonw.exe` on PATH
       4. Current `sys.executable` (still launched with VBScript window style 0 / hidden)
     """
+    if sys.platform == "win32":
+        current_py = Path(sys.executable)
+        sibling_pythonw = current_py.with_name("pythonw.exe")
+        if sibling_pythonw.is_file():
+            return str(sibling_pythonw)
+
     venv_candidates = [
         repo_root / "jarvis-env" / "Scripts" / "pythonw.exe",
         repo_root / "win-venv" / "Scripts" / "pythonw.exe",
@@ -57,18 +63,38 @@ def resolve_silent_python_executable(repo_root: Path = REPO_ROOT) -> str:
             return str(candidate)
 
     if sys.platform == "win32":
-        current_py = Path(sys.executable)
-        sibling_pythonw = current_py.with_name("pythonw.exe")
-        if sibling_pythonw.is_file():
-            return str(sibling_pythonw)
-
         found_pythonw = shutil.which("pythonw.exe") or shutil.which("pythonw")
         if found_pythonw:
             return found_pythonw
 
-        return str(current_py)
+        return str(Path(sys.executable))
 
     return "pythonw.exe"
+
+
+def resolve_windows_desktop_dir(env: Optional[dict[str, str]] = None) -> Path:
+    """
+    Resolves the current user's Windows Desktop directory, checking OneDrive-redirected
+    folders first before falling back to `%USERPROFILE%\\Desktop`.
+    """
+    environ = os.environ if env is None else env
+    candidates: list[Path] = []
+    for var in ("OneDriveCommercial", "OneDriveConsumer", "OneDrive"):
+        root = environ.get(var)
+        if root:
+            candidates.append(Path(root) / "Desktop")
+
+    user_profile = environ.get("USERPROFILE")
+    if user_profile:
+        candidates.append(Path(user_profile) / "Desktop")
+
+    home_desktop = Path.home() / "Desktop"
+    candidates.append(home_desktop)
+
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
 
 
 def ensure_ico_asset(repo_root: Path = REPO_ROOT) -> Path:
@@ -150,7 +176,7 @@ def build_shortcut_creator_vbs(
     desktop_dir: Optional[Path] = None,
 ) -> str:
     """
-    Builds a self-contained VBScript that creates `JARVIS.lnk` on the user's
+    Builds a self-contained VBScript that creates `J.A.R.V.I.S.lnk` on the user's
     Windows Desktop (automatically honoring OneDrive-redirected Desktop paths).
     Applies `IconLocation` only when the `.ico` file is present.
     """
@@ -196,7 +222,7 @@ def create_windows_desktop_shortcut(
     icon_path: Optional[Path] = None,
     desktop_dir: Optional[Path] = None,
 ) -> Path:
-    """Creates `JARVIS.lnk` on the user's Windows Desktop via `wscript.exe`."""
+    """Creates `J.A.R.V.I.S.lnk` on the user's Windows Desktop via Windows Script Host."""
     if sys.platform != "win32":
         raise RuntimeError(
             "Windows Desktop (.lnk) shortcut creation requires Windows (`wscript.exe`)."
@@ -237,8 +263,7 @@ def create_windows_desktop_shortcut(
     if desktop_dir is not None:
         return desktop_dir / SHORTCUT_NAME
 
-    user_desktop = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
-    return user_desktop / SHORTCUT_NAME
+    return resolve_windows_desktop_dir() / SHORTCUT_NAME
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
@@ -266,7 +291,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if sys.platform != "win32":
         print(
             "[JARVIS] Non-Windows OS detected: generated Launch_JARVIS.vbs. "
-            "Run `python create_shortcut.py` on Windows to place JARVIS.lnk on your Desktop."
+            f"Run `python create_shortcut.py` on Windows to place {SHORTCUT_NAME} on your Desktop."
         )
         return 0
 
@@ -277,7 +302,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             icon_path=ico_path,
         )
         print(f"[JARVIS] Created Desktop shortcut: {shortcut_path}")
-        print(f"[JARVIS] Shortcut icon: {ico_path}")
+        if ico_path.is_file():
+            print(f"[JARVIS] Shortcut icon: {ico_path}")
         return 0
     except Exception as exc:
         print(f"[JARVIS] Failed to create Desktop shortcut: {exc}", file=sys.stderr)
